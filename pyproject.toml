@@ -93,6 +93,11 @@ bitrab = []
 
 [dependency-groups]
 dev = [
+    # Called by make targets and scripts; CI used to install these with pipx.
+    "isort",
+    "black",
+    "hatch",
+
     "dont-be-lazy>=0.1.2",
     "pydoc-fork>=3.0.0",
 
@@ -286,7 +291,7 @@ exclude = [
 convention = "google"
 
 [tool.scriv]
-version = "literal: pyproject.toml: tool.poetry.version"
+version = "literal: pyproject.toml: project.version"
 format = "md"
 main_branches = "master, main, develop, dev"
 

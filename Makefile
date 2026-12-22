@@ -137,9 +137,6 @@ check-dist:
 	uv build --out-dir .build/dist-check --no-sources
 	$(VENV) python scripts/verify_distribution.py .build/dist-check
 
-#.PHONY: publish_test
-#publish_test:
-#	rm -rf dist && poetry version minor && poetry build && twine upload -r testpypi dist/*
 
 .PHONY: publish
 publish: test
