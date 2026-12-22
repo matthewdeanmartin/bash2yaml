@@ -1,33 +1,23 @@
-"""Compatibility wrapper around ``orjson`` with a stdlib fallback."""
+"""The small subset of JSON this project needs, with ``dumps`` returning UTF-8 bytes."""
 
 from __future__ import annotations
 
-import importlib
-import importlib.util
-import json as _stdlib_json
+import json as _json
 from typing import Any
-
-_orjson = importlib.import_module("orjson") if importlib.util.find_spec("orjson") else None
 
 
 class _JsonCompat:
-    """Expose the small subset of the json API this project needs."""
+    """Expose bytes-oriented JSON helpers under the name ``json``."""
 
-    JSONDecodeError = _stdlib_json.JSONDecodeError
+    JSONDecodeError = _json.JSONDecodeError
 
     @staticmethod
     def dumps(value: Any) -> bytes:
-        if _orjson is not None:
-            return _orjson.dumps(value)
-        return _stdlib_json.dumps(value).encode("utf-8")
+        return _json.dumps(value, ensure_ascii=False).encode("utf-8")
 
     @staticmethod
     def loads(value: str | bytes | bytearray) -> Any:
-        if _orjson is not None:
-            return _orjson.loads(value)
-        if isinstance(value, (bytes, bytearray)):
-            value = value.decode("utf-8")
-        return _stdlib_json.loads(value)
+        return _json.loads(value)
 
 
 json = _JsonCompat()

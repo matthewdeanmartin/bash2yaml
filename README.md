@@ -211,7 +211,7 @@ To define variables that should be inlined into the global `variables:` block of
 - **Single Statement Invocations:** The script invocation must be on its own line. Multi-statement lines like
   `echo "hello" && script.sh` are not supported.
 - **Comments:** Comments in the source YAML may not be preserved in the final compiled output.
-- **Native speedups:** If optional `rtoml` or `orjson` wheels are unavailable, the portable TOML and JSON paths remain available.
+- **Native speedups:** If the optional `rtoml` wheel is unavailable, the portable TOML path remains available.
 
 ## How It Compares
 

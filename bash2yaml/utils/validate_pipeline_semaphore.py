@@ -6,6 +6,7 @@ Schema source: ``https://raw.githubusercontent.com/semaphoreci/spec/main/schemas
 
 from __future__ import annotations
 
+import json
 import logging
 import sys
 import tempfile
@@ -17,16 +18,6 @@ from typing import Any
 
 import jsonschema
 
-try:
-    import orjson as json  # faster JSON when available
-
-    def _json_dumps_str(obj):
-        return json.dumps(obj).decode()  # orjson returns bytes
-
-except ImportError:
-    import json  # type: ignore[no-redef]  # stdlib fallback (Python 3.15 before orjson wheels)
-
-    _json_dumps_str = json.dumps  # stdlib already returns str
 import ruamel.yaml
 
 logger = logging.getLogger(__name__)
@@ -81,7 +72,7 @@ class SemaphoreValidator:
         try:
             self.cache_dir.mkdir(parents=True, exist_ok=True)
             with open(self.cache_file, "w", encoding="utf-8") as f:
-                f.write(_json_dumps_str(schema))
+                f.write(json.dumps(schema, ensure_ascii=False))
         except OSError as e:
             logger.warning("Failed to save schema to cache: %s", e)
 
