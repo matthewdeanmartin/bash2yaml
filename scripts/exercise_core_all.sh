@@ -37,7 +37,7 @@ main() {
 
   echo "🔗 Temporarily making ${venv_core} available as ${uv_expected_venv}"
   if [[ "$OSTYPE" =~ ^(msys|cygwin|win32) ]]; then
-    cp -r "${venv_core}" "${uv_expected_venv}"
+    cp -R "${venv_core}" "${uv_expected_venv}"
   else
     ln -s "${venv_core}" "${uv_expected_venv}"
   fi

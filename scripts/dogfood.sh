@@ -7,9 +7,11 @@ set -euo pipefail
 b2g_activate_venv() {
   if [[ "$OSTYPE" == "msys" || "$OSTYPE" == "win32" ]]; then
     # Windows (Git Bash or similar)
+    # shellcheck source=/dev/null
     source .venv/Scripts/activate
   else
     # Unix-like
+    # shellcheck source=/dev/null
     source .venv/bin/activate
   fi
 }
