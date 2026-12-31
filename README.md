@@ -24,6 +24,8 @@ language, from Python to PHP.
 
 ______________________________________________________________________
 
+![bash2yaml compile form with separate source and output directories, dry run, and verbose logging enabled](https://raw.githubusercontent.com/matthewdeanmartin/bash2yaml/main/docs/images/compile-project.png)
+
 ## Before
 
 Surely Gitlab has a solution for this? Not as far as I can
