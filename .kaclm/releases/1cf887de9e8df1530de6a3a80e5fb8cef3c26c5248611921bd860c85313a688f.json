@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "tag": "v2.0.0",
+  "version": "2.0.0",
+  "base_sha": "2c5bb834b63f371d87d386ca17385714900d8665",
+  "component": "default",
+  "repository": "matthewdeanmartin/bash2yaml",
+  "release_id": null,
+  "tag_sha": "",
+  "changelog": "CHANGELOG.md",
+  "version_files": [
+    "pyproject.toml",
+    "bash2yaml/__about__.py",
+    "uv.lock"
+  ]
+}

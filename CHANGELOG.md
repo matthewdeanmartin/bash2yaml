@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [2.0.0] - 2027-01-01
 ### Removed
 - All required dependencies. `pip install bash2yaml` now installs nothing else and can run `verify`. For `compile` and `decompile`, install `bash2yaml[core]`; for everything, `bash2yaml[all]`. **If you install plain `bash2yaml` today and run `compile`, change it to `bash2yaml[core]`.**
 - `map-deploy`, `commit-map` and `copy2local`, with their `[map]` and `[copy2local]` settings. Instead, run `bash2yaml compile --in src --out ../other-repo --in-place --no-hash`.
@@ -391,6 +391,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Support for simple input/output project structure.
 - Support for organizing scripts and templates into a scripts or templates folder.
 
+[2.0.0]: https://github.com/matthewdeanmartin/bash2yaml/releases/tag/v2.0.0
 [0.11.1]: https://github.com/matthewdeanmartin/bash2yaml/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/matthewdeanmartin/bash2yaml/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/matthewdeanmartin/bash2yaml/compare/v0.9.10...v0.10.0
