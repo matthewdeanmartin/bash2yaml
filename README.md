@@ -24,8 +24,6 @@ language, from Python to PHP.
 
 ______________________________________________________________________
 
-![bash2yaml compile form with separate source and output directories, dry run, and verbose logging enabled](https://raw.githubusercontent.com/matthewdeanmartin/bash2yaml/main/docs/images/compile-project.png)
-
 ## Before
 
 Surely Gitlab has a solution for this? Not as far as I can
@@ -276,6 +274,10 @@ To define variables that should be inlined into the global `variables:` block of
 |-----------------|------------------------------------------------------------------------------------------------------|
 | **Open Issues** | ![GitHub issues](https://img.shields.io/github/issues/matthewdeanmartin/bash2yaml)                 |
 | **Stars**       | ![GitHub Repo stars](https://img.shields.io/github/stars/matthewdeanmartin/bash2yaml?style=social) |
+
+## GUI
+
+![bash2yaml compile form with separate source and output directories, dry run, and verbose logging enabled](https://raw.githubusercontent.com/matthewdeanmartin/bash2yaml/main/docs/images/compile-project.png)
 
 ## Project Links
 
