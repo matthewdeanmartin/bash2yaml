@@ -2,15 +2,16 @@
 set -euo pipefail
 
 # Constants
-readonly B2G_IMAGE_NAME="docker.io/matthewdeanmartin/bash2yaml"
-readonly B2G_VERSION="0.9.1"
+readonly B2G_IMAGE_NAME="bash2yaml"
+readonly B2G_VERSION="1.0.0"
+readonly B2G_DOCKER_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.docker" && pwd)"
 readonly B2G_IMAGE="${B2G_IMAGE_NAME}:${B2G_VERSION}"
 
 # @desc Build the container image if not present
 # @noargs
 docker_b2g::build_image() {
   if ! docker image inspect "${B2G_IMAGE}" >/dev/null 2>&1; then
-    docker build --build-arg "B2G_VERSION=${B2G_VERSION}" -t "${B2G_IMAGE}" .
+    docker build --build-arg "B2G_VERSION=${B2G_VERSION}" -t "${B2G_IMAGE}" "${B2G_DOCKER_DIR}"
   fi
 }
 
@@ -26,7 +27,7 @@ docker_b2g::run_container() {
 }
 
 main() {
-  # docker_b2g::build_image
+  docker_b2g::build_image
   docker_b2g::run_container "$@"
 }
 

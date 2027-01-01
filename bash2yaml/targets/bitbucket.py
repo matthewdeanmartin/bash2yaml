@@ -194,10 +194,9 @@ class BitbucketTarget(BaseTarget):
 
     def validate(self, yaml_content: str) -> tuple[bool, list[str]]:
         """Validate using JSON schema from SchemaStore."""
-        from bash2yaml.utils.validate_pipeline_bitbucket import BitbucketValidator
+        from bash2yaml.utils.validate_pipeline import SchemaValidator
 
-        validator = BitbucketValidator()
-        return validator.validate_pipeline(yaml_content)
+        return SchemaValidator("bitbucket").validate(yaml_content)
 
     # ------------------------------------------------------------------
     # Decompile support

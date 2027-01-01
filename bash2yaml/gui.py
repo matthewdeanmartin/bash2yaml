@@ -9,9 +9,9 @@ Supported commands:
 - Compile/Decompile: Convert between inline scripts and separate files
 - Clean: Remove generated files
 - Lint: Validate YAML against GitLab
-- Utilities: Init, copy2local, detect-drift
-- Advanced: check-pins, trigger-pipelines, detect-uncompiled, validate, autogit
-- Git: Pre-commit hooks, directory mapping
+- Utilities: Init, verify, detect-drift, update-schemas
+- Advanced: check-pins, detect-uncompiled, validate, autogit
+- Git: Pre-commit hooks
 
 Features:
 - All commands accessible through tabs
@@ -252,16 +252,31 @@ class Bash2YamlGUI:
             side=tk.LEFT, padx=5
         )
 
+        more_options = ttk.Frame(compile_frame)
+        more_options.grid(row=3, column=0, columnspan=4, sticky=tk.W)
+
+        self.vars["compile_strict"] = tk.BooleanVar()
+        ttk.Checkbutton(
+            more_options, text="Strict (fail on scripts not inlined)", variable=self.vars["compile_strict"]
+        ).pack(side=tk.LEFT, padx=5)
+
+        self.vars["compile_other_repo"] = tk.BooleanVar()
+        ttk.Checkbutton(
+            more_options,
+            text="Output is another repo (overwrite, leave no hashes)",
+            variable=self.vars["compile_other_repo"],
+        ).pack(side=tk.LEFT, padx=5)
+
         # Parallelism
-        ttk.Label(options_frame, text="Parallelism:").pack(side=tk.LEFT, padx=(20, 5))
+        ttk.Label(more_options, text="Parallelism:").pack(side=tk.LEFT, padx=(20, 5))
         self.vars["compile_parallelism"] = tk.StringVar(value="4")
-        ttk.Spinbox(options_frame, from_=1, to=16, width=5, textvariable=self.vars["compile_parallelism"]).pack(
+        ttk.Spinbox(more_options, from_=1, to=16, width=5, textvariable=self.vars["compile_parallelism"]).pack(
             side=tk.LEFT
         )
 
         # Buttons
         button_frame = ttk.Frame(compile_frame)
-        button_frame.grid(row=3, column=0, columnspan=3, pady=10)
+        button_frame.grid(row=4, column=0, columnspan=3, pady=10)
 
         ttk.Button(button_frame, text="Compile", command=self.run_compile).pack(side=tk.LEFT, padx=5)
 
@@ -403,38 +418,33 @@ class Bash2YamlGUI:
 
         ttk.Button(init_options, text="Initialize", command=self.run_init).pack(side=tk.LEFT, padx=20)
 
-        # Copy2Local section
-        copy_frame = ttk.LabelFrame(
-            frame, text="Copy Repository to Local - For testing centralized templates", padding=10
+        # Verify section
+        verify_frame = ttk.LabelFrame(
+            frame,
+            text="Verify - Is the committed output current and unedited? (same check as a build server)",
+            padding=10,
         )
-        copy_frame.pack(fill=tk.X, padx=5, pady=5)
+        verify_frame.pack(fill=tk.X, padx=5, pady=5)
 
-        ttk.Label(copy_frame, text="Repository URL:").grid(row=0, column=0, sticky=tk.W, pady=2)
-        self.vars["copy_repo_url"] = tk.StringVar()
-        ttk.Entry(copy_frame, textvariable=self.vars["copy_repo_url"], width=60).grid(row=0, column=1, padx=5, pady=2)
+        for row, (label, name) in enumerate(
+            [("Input Directory:", "verify_input"), ("Output Directory:", "verify_output")]
+        ):
+            ttk.Label(verify_frame, text=label).grid(row=row, column=0, sticky=tk.W, pady=2)
+            var = tk.StringVar()
+            self.vars[name] = var
+            ttk.Entry(verify_frame, textvariable=var, width=50).grid(row=row, column=1, padx=5, pady=2)
+            ttk.Button(verify_frame, text="Browse", command=lambda v=var: self.browse_directory(v)).grid(  # type: ignore[misc]
+                row=row, column=2, padx=5
+            )
+        ttk.Button(verify_frame, text="Verify", command=self.run_verify).grid(row=2, column=0, columnspan=3, pady=10)
 
-        ttk.Label(copy_frame, text="Branch:").grid(row=1, column=0, sticky=tk.W, pady=2)
-        self.vars["copy_branch"] = tk.StringVar(value="main")
-        ttk.Entry(copy_frame, textvariable=self.vars["copy_branch"], width=60).grid(row=1, column=1, padx=5, pady=2)
-
-        ttk.Label(copy_frame, text="Source Directory:").grid(row=2, column=0, sticky=tk.W, pady=2)
-        self.vars["copy_source_dir"] = tk.StringVar()
-        ttk.Entry(copy_frame, textvariable=self.vars["copy_source_dir"], width=60).grid(row=2, column=1, padx=5, pady=2)
-
-        ttk.Label(copy_frame, text="Copy Directory:").grid(row=3, column=0, sticky=tk.W, pady=2)
-        self.vars["copy_copy_dir"] = tk.StringVar()
-        ttk.Entry(copy_frame, textvariable=self.vars["copy_copy_dir"], width=50).grid(row=3, column=1, padx=5, pady=2)
-        ttk.Button(copy_frame, text="Browse", command=lambda: self.browse_directory(self.vars["copy_copy_dir"])).grid(
-            row=3, column=2, padx=5
+        # Schemas section
+        schemas_frame = ttk.LabelFrame(frame, text="Schemas - Bundled by default; download only if you ask", padding=10)
+        schemas_frame.pack(fill=tk.X, padx=5, pady=5)
+        ttk.Button(schemas_frame, text="Download Latest", command=self.run_update_schemas).pack(side=tk.LEFT, padx=10)
+        ttk.Button(schemas_frame, text="Use Bundled", command=lambda: self.run_update_schemas(reset=True)).pack(
+            side=tk.LEFT, padx=10
         )
-
-        copy_options = ttk.Frame(copy_frame)
-        copy_options.grid(row=4, column=0, columnspan=3, pady=10)
-
-        self.vars["copy_dry_run"] = tk.BooleanVar()
-        ttk.Checkbutton(copy_options, text="Dry Run", variable=self.vars["copy_dry_run"]).pack(side=tk.LEFT, padx=5)
-
-        ttk.Button(copy_options, text="Copy to Local", command=self.run_copy2local).pack(side=tk.LEFT, padx=20)
 
         # Detect Drift section
         drift_frame = ttk.LabelFrame(frame, text="Detect Drift - Find manual edits to generated files", padding=10)
@@ -616,51 +626,6 @@ class Bash2YamlGUI:
             side=tk.LEFT, padx=20
         )
 
-        # Trigger pipelines section
-        trigger_frame = ttk.LabelFrame(frame, text="Trigger Remote Pipelines - Start pipelines on GitLab", padding=10)
-        trigger_frame.pack(fill=tk.X, padx=5, pady=5)
-
-        ttk.Label(trigger_frame, text="GitLab URL:", width=15).grid(row=0, column=0, sticky=tk.W, pady=2)
-        self.vars["trigger_gitlab_url"] = tk.StringVar(value="https://gitlab.com")
-        ttk.Entry(trigger_frame, textvariable=self.vars["trigger_gitlab_url"], width=40).grid(
-            row=0, column=1, padx=5, pady=2
-        )
-
-        ttk.Label(trigger_frame, text="Token:", width=15).grid(row=1, column=0, sticky=tk.W, pady=2)
-        self.vars["trigger_token"] = tk.StringVar()
-        ttk.Entry(trigger_frame, textvariable=self.vars["trigger_token"], width=40, show="*").grid(
-            row=1, column=1, padx=5, pady=2
-        )
-
-        ttk.Label(trigger_frame, text="Projects (ID:REF):", width=15).grid(row=2, column=0, sticky=tk.W, pady=2)
-        self.vars["trigger_projects"] = tk.StringVar()
-        ttk.Entry(trigger_frame, textvariable=self.vars["trigger_projects"], width=40).grid(
-            row=2, column=1, padx=5, pady=2
-        )
-        ttk.Label(trigger_frame, text="e.g., 123:main,456:develop", font=("TkDefaultFont", 8), foreground="gray").grid(
-            row=2, column=2, sticky=tk.W
-        )
-
-        ttk.Label(trigger_frame, text="Variables (KEY=VAL):", width=15).grid(row=3, column=0, sticky=tk.W, pady=2)
-        self.vars["trigger_variables"] = tk.StringVar()
-        ttk.Entry(trigger_frame, textvariable=self.vars["trigger_variables"], width=40).grid(
-            row=3, column=1, padx=5, pady=2
-        )
-        ttk.Label(
-            trigger_frame, text="e.g., VAR1=value1,VAR2=value2", font=("TkDefaultFont", 8), foreground="gray"
-        ).grid(row=3, column=2, sticky=tk.W)
-
-        trigger_opts = ttk.Frame(trigger_frame)
-        trigger_opts.grid(row=4, column=0, columnspan=3, pady=5)
-        self.vars["trigger_wait"] = tk.BooleanVar()
-        ttk.Checkbutton(trigger_opts, text="Wait for completion", variable=self.vars["trigger_wait"]).pack(
-            side=tk.LEFT, padx=5
-        )
-        ttk.Label(trigger_opts, text="Timeout (s):").pack(side=tk.LEFT, padx=5)
-        self.vars["trigger_timeout"] = tk.StringVar(value="1800")
-        ttk.Entry(trigger_opts, textvariable=self.vars["trigger_timeout"], width=8).pack(side=tk.LEFT, padx=5)
-        ttk.Button(trigger_opts, text="Trigger", command=self.run_trigger_pipelines).pack(side=tk.LEFT, padx=20)
-
         # Autogit section
         autogit_frame = ttk.LabelFrame(
             frame, text="Auto Git Commit - Automatically stage, commit, and push", padding=10
@@ -706,22 +671,6 @@ class Bash2YamlGUI:
         ttk.Button(git_options, text="Uninstall Pre-commit Hook", command=self.run_uninstall_precommit).pack(
             side=tk.LEFT, padx=10
         )
-
-        # Map commands section
-        map_frame = ttk.LabelFrame(frame, text="Directory Mapping - Deploy/sync between directories", padding=10)
-        map_frame.pack(fill=tk.X, padx=5, pady=5)
-
-        map_options = ttk.Frame(map_frame)
-        map_options.grid(row=0, column=0, columnspan=3, pady=10)
-
-        self.vars["map_force"] = tk.BooleanVar()
-        ttk.Checkbutton(map_options, text="Force", variable=self.vars["map_force"]).pack(side=tk.LEFT, padx=5)
-
-        self.vars["map_dry_run"] = tk.BooleanVar()
-        ttk.Checkbutton(map_options, text="Dry Run", variable=self.vars["map_dry_run"]).pack(side=tk.LEFT, padx=5)
-
-        ttk.Button(map_options, text="Deploy Mapping", command=self.run_map_deploy).pack(side=tk.LEFT, padx=10)
-        ttk.Button(map_options, text="Commit Mapping", command=self.run_commit_map).pack(side=tk.LEFT, padx=10)
 
         # Other utilities
         other_frame = ttk.LabelFrame(frame, text="Diagnostics - Health checks and config display", padding=10)
@@ -835,6 +784,9 @@ class Bash2YamlGUI:
             "watch": self.vars["compile_watch"].get(),
             "verbose": self.vars["compile_verbose"].get(),
             "force": self.vars["compile_force"].get(),
+            "strict": self.vars["compile_strict"].get(),
+            "in_place": self.vars["compile_other_repo"].get(),
+            "no_hash": self.vars["compile_other_repo"].get(),
             "autogit": self.vars["compile_autogit"].get(),
         }
 
@@ -912,28 +864,24 @@ class Bash2YamlGUI:
 
         self.command_runner.run_command(cmd)
 
-    def run_copy2local(self) -> None:
-        """Run the copy2local command."""
+    def run_verify(self) -> None:
+        """Run the verify command."""
         if not self.command_runner:
             return
 
-        options = {
-            "repo_url": self.vars["copy_repo_url"].get(),
-            "branch": self.vars["copy_branch"].get(),
-            "source_dir": self.vars["copy_source_dir"].get(),
-            "copy_dir": self.vars["copy_copy_dir"].get(),
-            "dry_run": self.vars["copy_dry_run"].get(),
-        }
+        options = {"in": self.vars["verify_input"].get(), "out": self.vars["verify_output"].get()}
+        if not options["in"] or not options["out"]:
+            messagebox.showerror("Error", "Input and output directories are required!")
+            return
 
-        # Validate required fields
-        required_fields = ["repo_url", "branch", "source_dir", "copy_dir"]
-        for field in required_fields:
-            if not options[field]:
-                messagebox.showerror("Error", f"{field.replace('_', ' ').title()} is required!")
-                return
+        self.command_runner.run_command(self.build_command("verify", options))
 
-        cmd = self.build_command("copy2local", options)
-        self.command_runner.run_command(cmd)
+    def run_update_schemas(self, reset: bool = False) -> None:
+        """Run the update-schemas command."""
+        if not self.command_runner:
+            return
+
+        self.command_runner.run_command(self.build_command("update-schemas", {"reset": reset}))
 
     def run_detect_drift(self) -> None:
         """Run the detect-drift command."""
@@ -1000,32 +948,6 @@ class Bash2YamlGUI:
         }
 
         cmd = self.build_command("uninstall-precommit", options)
-        self.command_runner.run_command(cmd)
-
-    def run_map_deploy(self) -> None:
-        """Run the map-deploy command."""
-        if not self.command_runner:
-            return
-
-        options = {
-            "force": self.vars["map_force"].get(),
-            "dry_run": self.vars["map_dry_run"].get(),
-        }
-
-        cmd = self.build_command("map-deploy", options)
-        self.command_runner.run_command(cmd)
-
-    def run_commit_map(self) -> None:
-        """Run the commit-map command."""
-        if not self.command_runner:
-            return
-
-        options = {
-            "force": self.vars["map_force"].get(),
-            "dry_run": self.vars["map_dry_run"].get(),
-        }
-
-        cmd = self.build_command("commit-map", options)
         self.command_runner.run_command(cmd)
 
     def run_doctor(self) -> None:
@@ -1122,51 +1044,6 @@ class Bash2YamlGUI:
         message = self.vars["autogit_message"].get()
         if message:
             cmd.extend(["-m", message])
-
-        self.command_runner.run_command(cmd)
-
-    def run_trigger_pipelines(self) -> None:
-        """Run the trigger-pipelines command."""
-        if not self.command_runner:
-            return
-
-        gitlab_url = self.vars["trigger_gitlab_url"].get()
-        token = self.vars["trigger_token"].get()
-        projects_str = self.vars["trigger_projects"].get()
-
-        # Validate required fields
-        if not gitlab_url:
-            messagebox.showerror("Error", "GitLab URL is required!")
-            return
-        if not token:
-            messagebox.showerror("Error", "Token is required!")
-            return
-        if not projects_str:
-            messagebox.showerror("Error", "At least one project (ID:REF) is required!")
-            return
-
-        cmd = ["bash2yaml", "trigger-pipelines"]
-        cmd.extend(["--gitlab-url", gitlab_url])
-        cmd.extend(["--token", token])
-
-        # Parse and add projects
-        projects = [p.strip() for p in projects_str.split(",") if p.strip()]
-        for project in projects:
-            cmd.extend(["--project", project])
-
-        # Parse and add variables if present
-        variables_str = self.vars["trigger_variables"].get()
-        if variables_str:
-            variables = [v.strip() for v in variables_str.split(",") if v.strip()]
-            for variable in variables:
-                cmd.extend(["--variable", variable])
-
-        # Add wait options if checked
-        if self.vars["trigger_wait"].get():
-            cmd.append("--wait")
-            timeout = self.vars["trigger_timeout"].get()
-            if timeout:
-                cmd.extend(["--timeout", timeout])
 
         self.command_runner.run_command(cmd)
 

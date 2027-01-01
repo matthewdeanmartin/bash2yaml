@@ -6,55 +6,13 @@ the last compilation, allowing for efficient incremental builds.
 
 from __future__ import annotations
 
-import hashlib
 import logging
-from io import StringIO
 from pathlib import Path
 
-from ruamel.yaml import YAML
-
 from bash2yaml.utils.atomic_io import atomic_write_text
-from bash2yaml.utils.yaml_factory import get_yaml
+from bash2yaml.utils.manifest import hash_source, iter_source_files
 
 logger = logging.getLogger(__name__)
-
-
-def normalize_yaml_content(content: str) -> str:
-    """Normalize YAML content by loading and dumping to remove formatting differences."""
-    try:
-        # load_all: component templates are multi-document files (spec header + body)
-        yaml = get_yaml()
-        data = list(yaml.load_all(content))
-        # Use a clean YAML dumper for normalization
-
-        norm_yaml = YAML()
-        norm_yaml.preserve_quotes = False
-        norm_yaml.default_flow_style = False
-
-        output = StringIO()
-        norm_yaml.dump_all(data, output)
-        return output.getvalue()
-    except Exception as e:
-        logger.warning(f"Failed to normalize YAML content: {e}. Using original content.")
-        return content
-
-
-def normalize_text_content(content: str) -> str:
-    """Normalize text content by removing all whitespace."""
-    return "".join(content.split())
-
-
-def compute_content_hash(file_path: Path) -> str:
-    """Compute SHA-256 hash of file content, normalized appropriately."""
-    content = file_path.read_text(encoding="utf-8")
-
-    # Normalize based on file type
-    if file_path.suffix.lower() in {".yml", ".yaml"}:
-        normalized_content = normalize_yaml_content(content)
-    else:
-        normalized_content = normalize_text_content(content)
-
-    return hashlib.sha256(normalized_content.encode("utf-8")).hexdigest()
 
 
 def _read_stored_hash(hash_file: Path) -> str | None:
@@ -117,7 +75,7 @@ class InputChangeDetector:
             logger.debug(f"No previous hash for {file_path}, considering changed")
             return True
 
-        current_hash = compute_content_hash(file_path)
+        current_hash = hash_source(file_path)
         changed = current_hash != stored_hash
 
         if changed:
@@ -144,9 +102,7 @@ class InputChangeDetector:
             return True
 
         # Get all relevant input files
-        input_files: list[Path] = []
-        for pattern in ["*.yml", "*.yaml", "*.sh", "*.py", "*.js", "*.rb", "*.php", "*.fish"]:
-            input_files.extend(input_dir.rglob(pattern))
+        input_files = iter_source_files(input_dir)
 
         if not input_files:
             logger.info(f"No input files found in {input_dir}")
@@ -176,9 +132,7 @@ class InputChangeDetector:
         changed_files = []
 
         # Get all relevant input files
-        input_files: list[Path] = []
-        for pattern in ["*.yml", "*.yaml", "*.sh", "*.py", "*.js", "*.rb", "*.php", "*.fish"]:
-            input_files.extend(input_dir.rglob(pattern))
+        input_files = iter_source_files(input_dir)
 
         for file_path in input_files:
             if self.has_file_changed(file_path):
@@ -197,12 +151,10 @@ class InputChangeDetector:
             return
 
         # Get all relevant input files
-        input_files: list[Path] = []
-        for pattern in ["*.yml", "*.yaml", "*.sh", "*.py", "*.js", "*.rb", "*.php", "*.fish"]:
-            input_files.extend(input_dir.rglob(pattern))
+        input_files = iter_source_files(input_dir)
 
         for file_path in input_files:
-            current_hash = compute_content_hash(file_path)
+            current_hash = hash_source(file_path)
             hash_file = self._get_hash_file_path(file_path)
             _write_hash(hash_file, current_hash)
             logger.debug(f"Updated hash for {file_path}")
@@ -219,8 +171,7 @@ class InputChangeDetector:
         # Get current input files
         current_files: set[Path] = set()
         if input_dir.exists():
-            for pattern in ["*.yml", "*.yaml", "*.sh", "*.py", "*.js", "*.rb", "*.php", "*.fish"]:
-                current_files.update(input_dir.rglob(pattern))
+            current_files.update(iter_source_files(input_dir))
 
         # Find and remove stale hash files
         removed_count = 0

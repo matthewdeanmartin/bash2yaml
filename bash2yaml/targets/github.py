@@ -186,10 +186,9 @@ class GitHubTarget(BaseTarget):
 
         GitHub Actions has no official lint API — schema validation only.
         """
-        from bash2yaml.utils.validate_pipeline_github import GitHubActionsValidator
+        from bash2yaml.utils.validate_pipeline import SchemaValidator
 
-        validator = GitHubActionsValidator()
-        return validator.validate_workflow(yaml_content)
+        return SchemaValidator("github").validate(yaml_content)
 
     # ------------------------------------------------------------------
     # Decompile support

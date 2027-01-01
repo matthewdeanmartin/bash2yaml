@@ -3,10 +3,26 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path, PureWindowsPath
 
 from bash2yaml.errors.exceptions import Bash2YamlError
 from bash2yaml.utils.state_store import find_repo_root
+
+_recorded: ContextVar[set[Path] | None] = ContextVar("recorded_sources", default=None)
+
+
+@contextmanager
+def record_sources() -> Iterator[set[Path]]:
+    """Collect every path that resolve_source approves inside the block."""
+    sources: set[Path] = set()
+    token = _recorded.set(sources)
+    try:
+        yield sources
+    finally:
+        _recorded.reset(token)
 
 
 class SourceSecurityError(Bash2YamlError):
@@ -48,4 +64,7 @@ def resolve_source(base: Path, value: str | Path, allowed_root: Path, *, bypass:
     candidate = _canonical_namespace(unresolved.resolve())
     if enforce and not candidate.is_relative_to(root):
         raise SourceSecurityError(f"Refusing to read '{value}': escapes allowed root '{root}'.")
+    sources = _recorded.get()
+    if sources is not None:
+        sources.add(candidate)
     return candidate

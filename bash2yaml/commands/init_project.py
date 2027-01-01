@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import subprocess  # nosec
 from pathlib import Path
 from typing import Any
 
@@ -45,23 +44,6 @@ echo "Hello from the {name} component."
 """
 
 
-def _get_git_remote_url() -> str | None:
-    """Attempts to get the origin URL from the local git repository."""
-    try:
-        # Using get-url is more reliable than parsing 'remote -v'
-        result = subprocess.run(  # nosec
-            ["git", "remote", "get-url", "origin"],
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=5,
-        )
-        return result.stdout.strip()
-    except (subprocess.CalledProcessError, FileNotFoundError, subprocess.TimeoutExpired):
-        # This is an expected failure if not in a git repo or git isn't installed.
-        return None
-
-
 def prompt_for_config(console: Console, output_dir_default: str) -> dict[str, Any]:
     """
     Interactively prompts the user for project configuration details using rich.
@@ -98,37 +80,6 @@ def prompt_for_config(console: Console, output_dir_default: str) -> dict[str, An
             ),
         }
         config["decompile"] = decompile_config
-
-    # --- COPY2LOCAL COMMAND ---
-    if Confirm.ask("\n[bold]Configure `copy2local` command settings?[/bold]", default=False):
-        console.print(Panel.fit("[bold cyan]copy2local Settings[/bold cyan]", border_style="cyan"))
-        repo_url_default = _get_git_remote_url()
-        copy2local_config = {
-            "repo_url": Prompt.ask("Enter the repository URL to copy from", default=repo_url_default),
-            "branch": Prompt.ask("Enter the branch to copy from", default="main"),
-            "source_dir": Prompt.ask("Enter the source directory within the repo to copy", default="."),
-            "copy_dir": Prompt.ask(
-                "Enter the local directory to copy files to", default=config.get("output_dir", "out")
-            ),
-        }
-        config["copy2local"] = copy2local_config
-
-    # --- MAP COMMANDS ---
-    if Confirm.ask("\n[bold]Configure `map-deploy` / `commit-map` settings?[/bold]", default=False):
-        console.print(Panel.fit("[bold cyan]Map Settings[/bold cyan]", border_style="cyan"))
-        map_config = {}
-        console.print("Define source-to-target directory mappings. Press Enter with no source to finish.")
-        while True:
-            source = Prompt.ask("  -> Enter a [cyan]source[/cyan] directory to map (e.g., 'src/common')")
-            if not source:
-                break
-            target = Prompt.ask(
-                f"  -> Enter the [cyan]target[/cyan] directory for '{source}'",
-                default="my_service/gitlab-scripts",
-            )
-            map_config[source] = target
-        if map_config:
-            config["map"] = {"map": map_config}
 
     # Structure for pyproject.toml
     return {"tool": {"bash2yaml": config}}

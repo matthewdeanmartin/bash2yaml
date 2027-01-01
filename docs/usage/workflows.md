@@ -56,13 +56,52 @@ As soon as you inline all your bash, you lose almost all tooling for bash.
 
 - Reference from other repos with `include:` as per usual
 
-## Debugging after script centralization
+## Testing in another repo
 
-- Deploy to other repo via copy2local
-- Alternatively, deploy to other repos via `map-deploy`
-- Execute bash locally in the various repos
-- Fix bugs in your bash locally
-- Run the commit2central to copy local changes back to the centralized repo (pending feature)
+Centralized scripts no longer sit next to the code they act on. A script that compiles Java can only be tested where
+there is Java to compile.
+
+So compile straight into a local checkout of a repo that uses the template:
+
+```bash
+bash2yaml compile --in src --out ../other-repo --in-place --no-hash
+```
+
+- `--in-place` allows an output directory that already has other files in it. Without it, compile halts.
+- `--no-hash` overwrites the existing pipeline file and leaves no `.bash2yaml` folder behind.
+
+Then, in the other repo:
+
+1. Look at the change with `git diff`.
+1. Push it on a branch to run the real pipeline, or run the scripts from there by path, such as
+   `bash ../templates/src/build.sh`.
+1. Fix bugs **in the central repo** and compile again. Changes only ever flow one way, so there is nothing to merge back.
+1. Undo with `git restore .` when you are done.
+
+Start from a clean checkout, because compile overwrites the pipeline files there.
+
+In the GUI, tick **Output is another repo** on the Compile tab.
+
+For several repos, use a loop:
+
+```bash
+for repo in ../orders ../billing ../web; do
+  bash2yaml compile --in src --out "$repo" --in-place --no-hash
+done
+```
+
+This replaces `map-deploy`, `commit-map` and `copy2local`, which were removed in 2.0.
+
+## On the build server
+
+Commit the compiled YAML together with `<out>/.bash2yaml/`, then have the build server check them:
+
+```bash
+pip install bash2yaml
+bash2yaml verify --in src --out compiled
+```
+
+This needs no extras. See [`verify`](commands.md#command-verify).
 
 ## What could go wrong?
 

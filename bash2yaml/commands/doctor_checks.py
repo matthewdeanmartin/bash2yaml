@@ -4,13 +4,11 @@ import logging
 import os
 from pathlib import Path
 from typing import Literal
-
-import urllib3
+from urllib import error, request
 
 from bash2yaml.commands.precommit import HOOK_CONTENT, hook_hash, hook_path
-from bash2yaml.config import Config, config
+from bash2yaml.config import Config
 from bash2yaml.utils.pathlib_polyfills import is_relative_to
-from bash2yaml.utils.urllib3_helper import get_http_pool
 from bash2yaml.utils.utils import short_path
 
 logger = logging.getLogger(__name__)
@@ -58,24 +56,7 @@ def check_precommit_hook_status(repo_root: Path) -> tuple[PrecommitStatus, list[
         return "Error", [f"Could not check git hooks directory: {e}"]
 
 
-def check_map_source_paths_exist() -> list[str]:
-    """
-    Verifies that all source directories specified in the [tool.bash2yaml.map]
-    configuration exist.
-    """
-    warnings = []
-    deployment_map = config.map_folders
-    if not deployment_map:
-        return []
-
-    for source_base in deployment_map:
-        source_path = Path(source_base)
-        if not source_path.is_dir():
-            warnings.append(f"Source directory from 'map' config does not exist: {short_path(source_path)}")
-    return warnings
-
-
-# --- Refactor: GitLab lint config validity using the same PoolManager --------
+# --- Refactor: GitLab lint config validity
 def check_lint_config_validity(cfg: Config) -> list[str]:
     """
     Validates the GitLab URL, project ID, and token for the lint command.
@@ -103,73 +84,25 @@ def check_lint_config_validity(cfg: Config) -> list[str]:
         headers["PRIVATE-TOKEN"] = token
 
     try:
-        # Short, explicit timeouts; tune for your environment
-        _SSL_CTX, _HTTP, _RETRIES = get_http_pool()
-        with _HTTP.request(
-            "GET",
-            api_url,
-            headers=headers,
-            timeout=urllib3.Timeout(connect=2.0, read=3.0),
-            preload_content=False,
-            decode_content=True,
-        ) as r:
-            status = r.status
-            # Drain body for connection reuse even if we don't need it
-            _ = r.read(0)
-
+        req = request.Request(api_url)
+        for header, value in headers.items():
+            # Unredirected: a redirect to another host must not receive the token.
+            req.add_unredirected_header(header, value)
+        with request.urlopen(req, timeout=5) as response:  # nosec - scheme checked above
+            status = response.status
         if status == 200:
             return []
-        if status == 401:
-            return ["Authentication failed (401 Unauthorized). Check your token."]
-        if status == 404:
-            return [f"Project with ID '{project_id}' not found at {gitlab_url}."]
         return [f"GitLab API returned status {status} for project {project_id}."]
-
-    except urllib3.exceptions.SSLError as e:
-        return [f"TLS/SSL error while connecting to '{gitlab_url}': {e}"]
-    except (urllib3.exceptions.ReadTimeoutError, urllib3.exceptions.ConnectTimeoutError) as e:
-        return [f"Connection to GitLab timed out: {e}"]
-    except urllib3.exceptions.MaxRetryError as e:
+    except error.HTTPError as e:
+        if e.code == 401:
+            return ["Authentication failed (401 Unauthorized). Check your token."]
+        if e.code == 404:
+            return [f"Project with ID '{project_id}' not found at {gitlab_url}."]
+        return [f"GitLab API returned status {e.code} for project {project_id}."]
+    except (error.URLError, TimeoutError) as e:
         return [f"Could not connect to GitLab instance at '{gitlab_url}': {e}"]
-    except urllib3.exceptions.HTTPError as e:
-        return [f"HTTP error while contacting GitLab: {e}"]
     except Exception as e:  # keep a catch-all to mirror original behavior
         return [f"An unexpected error occurred while checking GitLab connectivity: {e}"]
-
-
-# def check_lint_config_validity() -> list[str]:
-#     """
-#     Validates the GitLab URL, project ID, and token for the lint command.
-#     """
-#     gitlab_url = config.lint_gitlab_url
-#     project_id = config.lint_project_id
-#     token = os.environ.get("GITLAB_PRIVATE_TOKEN")  # Tokens are often in env
-#
-#     if not project_id or not gitlab_url:
-#         return ["Linting with `project_id` is recommended for better accuracy but is not configured."]
-#
-#     api_url = f"{gitlab_url.rstrip('/')}/api/v4/projects/{project_id}"
-#     headers = {"User-Agent": "bash2yaml-doctor/1.0"}
-#     if token:
-#         headers["PRIVATE-TOKEN"] = token
-#
-#     req = urllib.request.Request(api_url, headers=headers)
-#     try:
-#         with urllib.request.urlopen(req, timeout=5) as response:  # nosec
-#             if response.status == 200:
-#                 return []  # Success
-#             else:
-#                 return [f"GitLab API returned status {response.status} for project {project_id}."]
-#     except urllib.error.HTTPError as e:
-#         if e.code == 404:
-#             return [f"Project with ID '{project_id}' not found at {gitlab_url}."]
-#         if e.code == 401:
-#             return ["Authentication failed (401 Unauthorized). Check your token."]
-#         return [f"GitLab API request failed with HTTP status {e.code}."]
-#     except (urllib.error.URLError, TimeoutError) as e:
-#         return [f"Could not connect to GitLab instance at '{gitlab_url}': {e}"]
-#     except Exception as e:
-#         return [f"An unexpected error occurred while checking GitLab connectivity: {e}"]
 
 
 def check_for_large_scripts(input_dir: Path) -> list[str]:

@@ -80,21 +80,44 @@ If your CI/CD configuration is simple or contained entirely within a single repo
 ## Installation
 
 `bash2yaml` is a standalone command-line tool. Installation with `pipx` is recommended to avoid dependency conflicts.
+A plain install has **no dependencies at all**, and every feature beyond `verify` is an extra that you opt into.
 
-Install `[all]` for every optional feature, `[fast]` for native speedups only, or `[pure-python-features]` for the
-optional command/UI stack without native extensions. The deprecated `[bitrab]` extra remains as a compatibility alias.
-On your build server you can still install plain `bash2yaml` for the core compile/decompile flow to minimize supply
-chain risk.
+| Install                           | Adds                                             | For                                   |
+|:----------------------------------|:-------------------------------------------------|:--------------------------------------|
+| `bash2yaml`                       | Nothing. Standard library only.                  | Build servers that run `verify`       |
+| `bash2yaml[core]`                 | `ruamel.yaml`, pure Python                       | `compile` and `decompile`             |
+| `bash2yaml[validate]`             | core and `jsonschema`                            | Checking YAML against pipeline schemas |
+| `bash2yaml[fast]`                 | core and `rtoml`, a native TOML parser           | Speed                                 |
+| `bash2yaml[pure-python-features]` | core, prompts, colors, tab completion, `--watch` | Comfort without schema validation     |
+| `bash2yaml[all]`                  | Everything above                                 | Your own machine                      |
 
 ```bash
-# Recommended
-pipx install bash2yaml[all]
-pipx install bash2yaml[fast]
+# Your machine
+pipx install "bash2yaml[all]"
 
-# Or via pip
-pip install bash2yaml[all]
-pip install bash2yaml[pure-python-features]
+# A build server
+pip install bash2yaml
 ```
+
+The GUI needs only tkinter, which most Python installers include.
+
+## Build servers: run `verify`, not `compile`
+
+You commit the compiled YAML, so a build server has nothing to compile. It only needs to check that nobody forgot to
+compile and that nobody edited the generated files:
+
+```yaml
+check-pipeline-yaml:
+  image: python:3.13-slim
+  script:
+    - pip install bash2yaml
+    - bash2yaml verify --in src --out compiled
+```
+
+`verify` needs no dependencies and no network, and exits 1 with a list of problems. It compares your files with the
+records that `compile` writes to `<out>/.bash2yaml/`, so **commit that folder** and keep it out of `.gitignore`.
+
+It catches mistakes, not malice: someone who can change the output can also change the records.
 
 ## Getting Started: A Quick Tour
 
@@ -136,7 +159,6 @@ Run with
 
 - bash2yaml for CLI
 - bash2yaml-interactive for CLI question and answer
-- bash2yaml-tui for Terminal UI
 - bash2yaml-gui for GUI
 
 ### Core Compile/Decompile
@@ -146,13 +168,15 @@ Run with
 | `compile`   | Compiles source YAML and `.sh` files into final CI/CD YAML for your target.     |
 | `decompile` | Extracts inline scripts from CI/CD YAML into separate `.sh` files.              |
 
-### Debugging from remote repo
+### Testing in another repo
 
-| Command      | Description                                                                    |
-|:-------------|:-------------------------------------------------------------------------------|
-| `copy2local` | Copies compiled files from a central repo to a local project for testing.      |
-| `map-deploy` | Copies compiled files from a central repo to a many local project for testing. |
-| `commit-map` | Copies intential changes in local projects back to the central repo.           |
+Compile straight into a local checkout of the repo that uses your templates:
+
+```bash
+bash2yaml compile --in src --out ../other-repo --in-place --no-hash
+```
+
+See [Testing in another repo](../usage/workflows.md#testing-in-another-repo).
 
 ### Setup
 
@@ -168,21 +192,20 @@ Run with
 | Command             | Description                                                      |
 |:--------------------|:-----------------------------------------------------------------|
 | `lint`              | Call GitLab APIs to lint your YAML                              |
+| `verify`            | Check that committed output is current and unedited. No extras. |
 | `detect-drift`      | Report what unexpected changes were made to the generated files. |
 | `show-config`       | Display config after cascade                                     |
 | `doctor`            | Look for environment problems                                    |
 | `detect-uncompiled` | Detect if you forgot to compile                                  |
 | `validate`          | Validate JSON schema of all YAML in input and output             |
+| `update-schemas`    | Download the latest schemas. Nothing else downloads them.        |
 
 ### Other
 
 | Command             | Description                                                               |
 |:--------------------|:--------------------------------------------------------------------------|
 | `check-pins`        | Analyze GitLab CI include: statements and suggest pinning to tags        |
-| `trigger-pipelines` | Trigger pipelines in GitLab projects and optionally wait for completion  |
 | `autogit`           | Manually trigger autogit process (stage, commit, and/or push changes)    |
-| `upgrade`           | Upgrade bash2yaml using your current install method                                 |
-| `check-updates`     | Check whether bash2yaml or its direct dependencies have upgrades                    |
 
 For detailed options on any command, run `bash2yaml <command> --help`.
 

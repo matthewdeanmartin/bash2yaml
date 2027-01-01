@@ -1,13 +1,13 @@
-# Pragma: start-do-not-inline
+# Pragma: start-drop
 echo "you cannot see this"
-# Pragma: end-do-not-inline
+# Pragma: end-drop
 echo "goodbye"
 echo "goodbye"
 echo "goodbye"
-# Pragma: do-not-inline-next-line
+# Pragma: drop-next-line
 echo "you cant see this either"
 echo "can see this fine"
-echo "(3) no see" # Pragma: do-not-inline
+echo "(3) no see" # Pragma: drop-line
 echo "goodbye"
 echo "goodbye"
 echo "goodbye"

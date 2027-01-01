@@ -152,10 +152,9 @@ class SemaphoreTarget(BaseTarget):
 
     def validate(self, yaml_content: str) -> tuple[bool, list[str]]:
         """Validate using JSON schema from Semaphore's spec repository."""
-        from bash2yaml.utils.validate_pipeline_semaphore import SemaphoreValidator
+        from bash2yaml.utils.validate_pipeline import SchemaValidator
 
-        validator = SemaphoreValidator()
-        return validator.validate_pipeline(yaml_content)
+        return SchemaValidator("semaphore").validate(yaml_content)
 
     # ------------------------------------------------------------------
     # Decompile support

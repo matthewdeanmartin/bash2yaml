@@ -79,8 +79,6 @@ echo ""
 echo "--- detect-uncompiled ---"
 check "bash2yaml detect-uncompiled --check-only" run_bash2yaml detect-uncompiled --in "$IN" --check-only
 check "bash2yaml detect-uncompiled --list-changed" run_bash2yaml detect-uncompiled --in "$IN" --list-changed
-check "bash2yaml upgrade --check" run_bash2yaml upgrade --check
-check "bash2yaml check-updates --help" run_bash2yaml check-updates --help
 
 echo ""
 echo "--- detect-drift ---"
@@ -93,10 +91,16 @@ check "bash2yaml validate --help" run_bash2yaml validate --help
 check "bash2yaml validate" run_bash2yaml validate --in "$IN" --out "$OUT"
 
 echo ""
-echo "--- config and mapping ---"
+echo "--- verify ---"
+check "bash2yaml compile for verify" run_bash2yaml compile --in "$IN" --out "$TMP_OUT/verify" --force
+check "bash2yaml verify" run_bash2yaml verify --in "$IN" --out "$TMP_OUT/verify"
+check "bash2yaml update-schemas --dry-run" run_bash2yaml update-schemas --dry-run
+
+rm -rf "$TMP_OUT"
+
+echo ""
+echo "--- config ---"
 check "bash2yaml show-config" run_bash2yaml show-config
-check "bash2yaml map-deploy --dry-run" run_bash2yaml map-deploy --dry-run
-check "bash2yaml commit-map --dry-run" run_bash2yaml commit-map --dry-run
 
 echo ""
 echo "--- expected failures ---"

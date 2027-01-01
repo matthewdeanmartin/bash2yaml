@@ -175,10 +175,9 @@ class CircleCITarget(BaseTarget):
 
         CircleCI has no official lint API — schema validation only.
         """
-        from bash2yaml.utils.validate_pipeline_circleci import CircleCIValidator
+        from bash2yaml.utils.validate_pipeline import SchemaValidator
 
-        validator = CircleCIValidator()
-        return validator.validate_config(yaml_content)
+        return SchemaValidator("circleci").validate(yaml_content)
 
     # ------------------------------------------------------------------
     # Decompile support

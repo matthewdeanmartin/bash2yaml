@@ -97,51 +97,9 @@ one suggestion for the branch, an upgrade hint for the stale tag, and
 
 ---
 
-## Gap 3 — `trigger` is python-gitlab only (no `workflow_dispatch`)
+## Gap 3 — `trigger` (closed, won't do)
 
-**The problem.** `bash2yaml trigger`
-(`bash2yaml/commands/pipeline_trigger.py`) triggers pipelines and polls them
-to completion, but it is hard-wired to python-gitlab: `get_gitlab_client`,
-`trigger_pipelines`, `poll_pipelines_until_complete` all speak GitLab's API
-and status vocabulary. On GitHub the equivalent exists —
-`POST /repos/{owner}/{repo}/actions/workflows/{workflow_id}/dispatches` for
-workflows with a `workflow_dispatch:` trigger, then polling
-`/actions/runs` — but bash2yaml can't do it, so the "compile, push, kick the
-pipeline, watch it" loop the GitLab side supports is impossible on GitHub.
-
-**What can be done.** Decide first whether this is worth owning at all:
-`gh workflow run` + `gh run watch` already do this well, and a thin shell-out
-to `gh` (if present) may honestly serve users better than a second HTTP
-client. Two acceptable shapes — pick one, don't build both:
-
-- **Option A (recommended): shell out to `gh`.** Detect `gh` on PATH, run
-  `gh workflow run <file> --ref <ref> [-f key=val ...]` and
-  `gh run watch <id> --exit-status`, map exit codes into the existing
-  `TriggerResult` / `PollResult` dataclasses. No new auth story (gh handles
-  it), ~100 lines. If `gh` is missing, fail with a friendly install hint
-  (there is precedent: `bash2yaml/install_help.py`).
-- **Option B: native API client.** stdlib `urllib` against the dispatches +
-  runs endpoints, `GITHUB_TOKEN` auth. More code, more polling/status mapping
-  (GitHub's `status`/`conclusion` pair vs GitLab's single `status`), and a
-  known wart to handle: the dispatch endpoint returns 204 with no run id, so
-  you must correlate the run by `created>=timestamp` + branch + workflow.
-
-Either way: wire `--target github` through the `trigger` CLI path, map
-statuses into the existing result dataclasses so polling/reporting code is
-shared, and honor `--quiet-attribution` (no bash2yaml mentions in dispatched
-inputs or logs destined for the repo).
-
-**Caveat for the executing bot.** A `workflow_dispatch` trigger must already
-exist in the target workflow — dispatching a workflow without it is a 422.
-`doctor`/error output should say exactly that ("add `workflow_dispatch:` to
-`on:`"), not surface a raw HTTP error.
-
-**Acceptance.** Unit tests with the `gh` subprocess (or HTTP layer) mocked:
-success, failure conclusion, missing-`workflow_dispatch` error path each map
-to the right exit code. A manual smoke test against this repo (it is
-developed on GitHub — add a trivial dispatchable workflow under
-`.github/workflows/` if none exists) is worth doing once but must not run in
-CI unconditionally.
+`trigger-pipelines` was removed in 2.0. Use `glab ci run` or `gh workflow run`.
 
 ---
 

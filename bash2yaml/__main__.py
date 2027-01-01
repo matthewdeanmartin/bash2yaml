@@ -2,37 +2,33 @@
 Handles CLI interactions for bash2yaml
 
 usage: bash2yaml [-h] [--version]
-                   {compile,decompile,detect-drift,copy2local,init,map-deploy,commit-map,clean,
-                    lint,install-precommit,uninstall-precommit,check-pins,trigger-pipelines,
-                    doctor,show-config,detect-uncompiled,validate,autogit,upgrade,check-updates}
+                   {compile,decompile,verify,detect-drift,init,clean,lint,install-precommit,
+                    uninstall-precommit,check-pins,doctor,show-config,detect-uncompiled,
+                    validate,update-schemas,autogit,traceless}
                    ...
 
 A tool for making development of centralized yaml gitlab templates more pleasant.
 
 positional arguments:
-  {compile,decompile,detect-drift,copy2local,init,map-deploy,commit-map,clean,lint,
-   install-precommit,uninstall-precommit,check-pins,trigger-pipelines,doctor,
-   show-config,detect-uncompiled,validate,autogit,upgrade,check-updates}
+  {compile,decompile,verify,detect-drift,init,clean,lint,install-precommit,
+   uninstall-precommit,check-pins,doctor,show-config,detect-uncompiled,validate,
+   update-schemas,autogit,traceless}
     compile             Compile an uncompiled directory into a standard GitLab CI structure.
     decompile           Decompile a GitLab CI file, extracting inline scripts into separate .sh files.
+    verify              Check that committed output is current and unedited. Needs no extras; made for build servers.
     detect-drift        Detect if generated files have been edited and display what the edits are.
-    copy2local          Copy folder(s) from a repo to local, for testing bash in the dependent repo
     init                Initialize a new bash2yaml project and config file.
-    map-deploy          Deploy files from source to target directories based on a mapping in pyproject.toml.
-    commit-map          Copy changed files from deployed directories back to their source locations based on a mapping in pyproject.toml.
     clean               Clean output folder, removing only unmodified files previously written by bash2yaml.
     lint                Validate compiled GitLab CI YAML against a GitLab instance (global or project-scoped CI Lint).
     install-precommit   Install a Git pre-commit hook that runs `bash2yaml compile` (honors core.hooksPath/worktrees).
     uninstall-precommit Remove the bash2yaml pre-commit hook.
     check-pins          Analyze GitLab CI 'include' statements and suggest pinning to tags.
-    trigger-pipelines   Trigger pipelines in one or more GitLab projects and optionally wait for completion.
     doctor              Run a series of health checks on the project and environment.
     show-config         Display the current bash2yaml configuration and its sources.
     detect-uncompiled   Detect if input files have changed since last compilation.
     validate            Validate yaml pipelines against Gitlab json schema.
+    update-schemas      Download the latest pipeline schemas. Nothing else downloads schemas.
     autogit             Manually trigger the autogit process based on your configuration.
-    upgrade             Upgrade bash2yaml to the latest release.
-    check-updates       Check whether bash2yaml has upgrades available.
     traceless           Zero-footprint workflow (adopt/compile/verify/shred): state lives outside the repo,
                         compiled YAML looks hand-written. See docs/usage/traceless.md.
 
@@ -44,7 +40,6 @@ options:
 from __future__ import annotations
 
 import argparse
-import atexit
 import json
 import logging
 import logging.config
@@ -54,67 +49,74 @@ from pathlib import Path
 from typing import Any
 from urllib import error as _urlerror
 
-# Import urllib3 for the new pin checker's exceptions
-import urllib3
-
 try:
     import argcomplete
 except ModuleNotFoundError:
     argcomplete = None  # type: ignore[assignment]
 
-from gitlab.exceptions import GitlabAuthenticationError, GitlabHttpError
-
-# Core
+# Standard library only: these must import on a bare `pip install bash2yaml`.
 from bash2yaml import __about__
-from bash2yaml import __doc__ as root_doc
 from bash2yaml.commands.autogit import autogit_after_command, run_autogit
 from bash2yaml.commands.clean_all import clean_targets
-from bash2yaml.commands.compile_all import CompileOptions, inline_gitlab_scripts, run_compile_all
-from bash2yaml.commands.decompile_all import (
-    run_decompile_gitlab_file,
-    run_decompile_gitlab_tree,
-    run_decompile_traceless,
-)
 from bash2yaml.commands.detect_drift import run_detect_drift
 from bash2yaml.commands.input_change_detector import get_changed_files, needs_compilation
 from bash2yaml.commands.lint_all import lint_output_folder, summarize_results
-from bash2yaml.commands.pipeline_trigger import (
-    ProjectSpec,
-    get_gitlab_client,
-    poll_pipelines_until_complete,
-    trigger_pipelines,
-)
+from bash2yaml.commands.precommit import PrecommitHookError, install, uninstall
 from bash2yaml.commands.show_config import run_show_config
-from bash2yaml.commands.traceless_cmds import (
-    run_traceless_adopt,
-    run_traceless_compile,
-    run_traceless_shred,
-    run_traceless_verify,
-)
-from bash2yaml.commands.upgrade_pinned_templates import analyses_to_json, analyses_to_table, suggest_include_pins
-from bash2yaml.commands.validate_all import run_validate_all
+from bash2yaml.commands.update_schemas import run_update_schemas
+from bash2yaml.commands.verify import run_verify
 from bash2yaml.config import config
-from bash2yaml.errors.exceptions import Bash2YamlError, CompilationNeeded, NetworkIssue, NotFound
+from bash2yaml.errors.exceptions import Bash2YamlError, CompilationNeeded, MissingExtra, NetworkIssue, NotFound
 from bash2yaml.errors.exit_codes import ExitCode, resolve_exit_code
-from bash2yaml.install_help import print_install_help
 from bash2yaml.targets import list_targets, resolve_target
-from bash2yaml.upgrade_integration import add_commands as add_upgrade_commands
-from bash2yaml.upgrade_integration import exit_report as upgrade_exit_report
-from bash2yaml.upgrade_integration import render_notice as render_upgrade_notice
-from bash2yaml.upgrade_integration import run_command as run_upgrade_command
-from bash2yaml.upgrade_integration import startup_report as upgrade_startup_report
 from bash2yaml.utils.attribution import enable_quiet_attribution
 from bash2yaml.utils.cli_suggestions import SmartParser
 from bash2yaml.utils.logging_config import generate_config
 
-# Interactive
+# Extras whose third-party modules could not be imported: extra name -> module name.
+_MISSING_EXTRAS: dict[str, str] = {}
+
+
+def _note_missing(extra: str, error: ModuleNotFoundError) -> None:
+    """Remember an uninstalled optional dependency; re-raise anything that is a bug of ours."""
+    name = error.name or str(error)
+    if name.split(".")[0] == "bash2yaml":
+        raise error
+    _MISSING_EXTRAS[extra] = name
+
+
+def require_extra(extra: str) -> None:
+    """Fail with an install hint when *extra* is not installed."""
+    if extra in _MISSING_EXTRAS:
+        raise MissingExtra(extra, _MISSING_EXTRAS[extra])
+
+
+# bash2yaml[core]: anything that parses YAML.
 try:
-    from bash2yaml.commands.copy2local import clone_repository_ssh, fetch_repository_archive
+    from bash2yaml.commands.compile_all import CompileOptions, inline_gitlab_scripts, run_compile_all
+    from bash2yaml.commands.decompile_all import (
+        run_decompile_gitlab_file,
+        run_decompile_gitlab_tree,
+        run_decompile_traceless,
+    )
     from bash2yaml.commands.doctor import run_doctor
+    from bash2yaml.commands.traceless_cmds import (
+        run_traceless_adopt,
+        run_traceless_compile,
+        run_traceless_shred,
+        run_traceless_verify,
+    )
+    from bash2yaml.commands.upgrade_pinned_templates import analyses_to_json, analyses_to_table, suggest_include_pins
+    from bash2yaml.commands.validate_all import run_validate_all
+except ModuleNotFoundError as _error:
+    _note_missing("core", _error)
+
+# bash2yaml[all]: terminal prompts and watch mode.
+try:
     from bash2yaml.commands.init_project import run_init
-    from bash2yaml.commands.map_commit import run_commit_map
-    from bash2yaml.commands.map_deploy import run_map_deploy
-    from bash2yaml.commands.precommit import PrecommitHookError, install, uninstall
+except ModuleNotFoundError as _error:
+    _note_missing("all", _error)
+try:
     from bash2yaml.watch_files import start_watch
 except ModuleNotFoundError:
     start_watch = None  # type: ignore[assignment]
@@ -194,6 +196,7 @@ def lint_handler(args: argparse.Namespace) -> int:
 
 def check_pins_handler(args: argparse.Namespace) -> int:
     """Handler for the `check-pins` command."""
+    require_extra("core")
     logger.info("Analyzing include pins for %s...", args.file)
     try:
         analyses = suggest_include_pins(
@@ -209,7 +212,7 @@ def check_pins_handler(args: argparse.Namespace) -> int:
         else:
             print(analyses_to_table(analyses))
 
-    except (urllib3.exceptions.HTTPError, RuntimeError) as e:
+    except RuntimeError as e:
         logger.error("Failed to contact GitLab API: %s", e)
         raise NetworkIssue() from e
     except FileNotFoundError as e:
@@ -222,82 +225,9 @@ def check_pins_handler(args: argparse.Namespace) -> int:
     return 0
 
 
-def trigger_pipelines_handler(args: argparse.Namespace) -> int:
-    """Handler for the 'trigger-pipelines' command."""
-    # 1. Parse variables
-    variables = {}
-    if args.variable:
-        for var_str in args.variable:
-            if "=" not in var_str:
-                msg = f"Invalid variable format: '{var_str}'. Must be 'KEY=VALUE'."
-                logger.error(msg)
-                raise Bash2YamlError(msg)
-            key, value = var_str.split("=", 1)
-            variables[key] = value
-
-    # 2. Parse project specs
-    specs = []
-    for proj_str in args.project:
-        if ":" not in proj_str:
-            msg = f"Invalid project format: '{proj_str}'. Must be 'PROJECT_ID:REF'."
-            logger.error(msg)
-            raise Bash2YamlError(msg)
-        try:
-            pid_str, ref = proj_str.split(":", 1)
-            specs.append(ProjectSpec(project_id=int(pid_str), ref=ref, variables=variables))
-        except ValueError as e:
-            msg = f"Project ID in '{proj_str}' must be a number."
-            logger.error(msg)
-            raise Bash2YamlError(msg) from e
-
-    # 3. Connect and trigger
-    try:
-        gl = get_gitlab_client(url=args.gitlab_url, token=args.token)
-        triggered = trigger_pipelines(gl, specs)
-        for t in triggered:
-            logger.info(f"✅ Triggered pipeline for project {t.project_id}: {t.web_url}")
-
-        if not args.wait:
-            return 0
-
-        # 4. Poll if requested
-        logger.info("Polling pipelines until completion (Timeout: %s seconds)...", args.timeout)
-        final_results = poll_pipelines_until_complete(
-            gl,
-            triggered,
-            timeout_seconds=args.timeout,
-            poll_interval_seconds=args.poll_interval,
-        )
-
-        # 5. Report final status and determine exit code
-        logger.info("--- Final Pipeline Statuses ---")
-        failures = 0
-        for r in final_results:
-            log_func = logger.error if r.status == "failed" else logger.info
-            log_func(f"Project {r.project_id} | Pipeline {r.pipeline_id} | Status: {r.status.upper()} | {r.web_url}")
-            if r.status in ("failed", "canceled"):
-                failures += 1
-
-        if failures > 0:
-            logger.error("\n%d pipeline(s) did not succeed.", failures)
-            return 1  # Return a non-zero exit code for failure
-
-        logger.info("\nAll pipelines succeeded.")
-        return 0
-
-    except GitlabAuthenticationError as gae:
-        logger.error("GitLab authentication failed. Check your token and permissions.")
-        raise Bash2YamlError("GitLab authentication failed") from gae
-    except GitlabHttpError as ghe:
-        logger.error("GitLab API error: %s", ghe.error_message)
-        raise NetworkIssue(f"GitLab API Error: {ghe.error_message}") from ghe
-    except ValueError as e:
-        logger.error("Configuration error: %s", e)
-        raise Bash2YamlError(str(e)) from e
-
-
 def init_handler(args: argparse.Namespace) -> int:
     """Handles the `init` command logic."""
+    require_extra("all")
     directory = args.directory
     force = args.force
     component = getattr(args, "component", None)
@@ -310,34 +240,21 @@ def init_handler(args: argparse.Namespace) -> int:
     return run_init(directory, force)
 
 
-def copy2local_handler(args: argparse.Namespace) -> int:
-    """
-    Argparse handler for the copy2local command.
-
-    This handler remains compatible with the new archive-based fetch function.
-    """
-    # This function now calls the new implementation, preserving the call stack.
-    dry_run = bool(args.dry_run)
-
-    if str(args.repo_url).startswith("ssh"):
-        clone_repository_ssh(args.repo_url, args.branch, Path(args.source_dir), Path(args.copy_dir), dry_run)
-    else:
-        fetch_repository_archive(args.repo_url, args.branch, Path(args.source_dir), Path(args.copy_dir), dry_run)
-    return 0
-
-
 def build_compile_options(args: argparse.Namespace) -> CompileOptions:
     """Compose CompileOptions from CLI flags and environment escape hatches."""
     state_dir = getattr(args, "state_dir", None) or os.environ.get("BASH2YAML_STATE_DIR") or None
     force = bool(getattr(args, "force", False))
     if getattr(args, "traceless", False) or os.environ.get("BASH2YAML_TRACELESS") == "1":
         return CompileOptions.traceless(state_dir=state_dir, force=force)
+    isolate = not getattr(args, "no_isolate", False) and config.compile_isolate is not False
     no_header = getattr(args, "no_header", False) or os.environ.get("BASH2YAML_NO_HEADER") == "1"
     return CompileOptions(
         emit_header=not no_header,
         emit_fences=not getattr(args, "no_fences", False),
         write_hashes=not getattr(args, "no_hash", False),
         in_place=bool(getattr(args, "in_place", False)),
+        isolate=isolate,
+        strict=bool(getattr(args, "strict", False)),
         force=force,
         state_dir=str(state_dir) if state_dir else None,
     )
@@ -354,7 +271,14 @@ def compile_stdin_handler(args: argparse.Namespace) -> int:
     scripts_root = Path.cwd()
     raw_text = sys.stdin.read()
     inlined, compiled_text = inline_gitlab_scripts(
-        raw_text, scripts_root, {}, scripts_root, target=target, emit_fences=options.emit_fences
+        raw_text,
+        scripts_root,
+        {},
+        scripts_root,
+        target=target,
+        emit_fences=options.emit_fences,
+        isolate=options.isolate,
+        strict=options.strict,
     )
     sys.stdout.write(compiled_text if inlined > 0 else raw_text)
     logger.info("Compiled stdin: %s section(s) inlined.", inlined)
@@ -363,6 +287,7 @@ def compile_stdin_handler(args: argparse.Namespace) -> int:
 
 def compile_handler(args: argparse.Namespace) -> int:
     """Handler for the 'compile' command."""
+    require_extra("core")
     logger.info("Starting bash2yaml compiler...")
 
     if getattr(args, "input_dir", None) == "-":
@@ -395,8 +320,7 @@ def compile_handler(args: argparse.Namespace) -> int:
     parallelism = args.parallelism
 
     if args.watch and not start_watch:  # type: ignore[truthy-function]
-        print_install_help()
-        sys.exit(ExitCode.UNINSTALLED_DEPENDENCIES)
+        raise MissingExtra("all", "watchdog")
 
     if args.watch:
         start_watch(
@@ -450,6 +374,7 @@ def validate_stdin_handler(args: argparse.Namespace) -> int:
 
 def validate_handler(args: argparse.Namespace) -> int:
     """Handler for the 'validate' command."""
+    require_extra("core")
     logger.info("Starting bash2yaml validator...")
 
     if getattr(args, "input_dir", None) == "-":
@@ -480,8 +405,23 @@ def drift_handler(args: argparse.Namespace) -> int:
     return run_detect_drift(Path(args.out), as_json=bool(getattr(args, "json", False)))
 
 
+def verify_handler(args: argparse.Namespace) -> int:
+    """Handler for the 'verify' command."""
+    return run_verify(Path(args.input_dir), Path(args.output_dir), as_json=bool(getattr(args, "json", False)))
+
+
+def update_schemas_handler(args: argparse.Namespace) -> int:
+    """Handler for the 'update-schemas' command."""
+    return run_update_schemas(
+        getattr(args, "target", None),
+        reset=bool(getattr(args, "reset", False)),
+        dry_run=bool(getattr(args, "dry_run", False)),
+    )
+
+
 def traceless_handler(args: argparse.Namespace) -> int:
     """Dispatch for the 'traceless' subcommand group."""
+    require_extra("core")
     subcommand = args.traceless_command
     state_dir = getattr(args, "state_dir", None)
 
@@ -524,6 +464,7 @@ def traceless_handler(args: argparse.Namespace) -> int:
 
 def decompile_handler(args: argparse.Namespace) -> int:
     """Handler for the 'decompile' command (file *or* folder)."""
+    require_extra("core")
     logger.info("Starting bash2yaml decompiler...")
 
     if getattr(args, "traceless", False):
@@ -585,21 +526,6 @@ def decompile_handler(args: argparse.Namespace) -> int:
     return 0
 
 
-def commit_map_handler(args: argparse.Namespace) -> int:
-    """Handler for the 'commit-map' command."""
-    mapping = config.map_folders
-
-    run_commit_map(mapping, dry_run=args.dry_run, force=args.force)
-    return 0
-
-
-def map_deploy_handler(args: argparse.Namespace) -> int:
-    """Handler for the 'map-deploy' command."""
-    mapping = config.map_folders
-    run_map_deploy(mapping, dry_run=args.dry_run, force=args.force)
-    return 0
-
-
 # NEW: install/uninstall pre-commit handlers
 def install_precommit_handler(args: argparse.Namespace) -> int:
     """Install the Git pre-commit hook that runs `bash2yaml compile`.
@@ -648,6 +574,7 @@ def uninstall_precommit_handler(args: argparse.Namespace) -> int:
 
 def doctor_handler(_args: argparse.Namespace) -> int:
     """Handler for the 'doctor' command."""
+    require_extra("core")
     # The run_doctor function already prints messages and returns an exit code.
     return run_doctor()
 
@@ -742,17 +669,6 @@ def handle_change_detection_commands(args) -> None:
 
 def main() -> int:
     """Main CLI entry point."""
-    startup_notice = render_upgrade_notice(upgrade_startup_report())
-    if startup_notice:
-        print(startup_notice, file=sys.stderr)
-
-    def _emit_exit_notice() -> None:
-        exit_notice = render_upgrade_notice(upgrade_exit_report())
-        if exit_notice and exit_notice != startup_notice:
-            print(exit_notice, file=sys.stderr)
-
-    atexit.register(_emit_exit_notice)
-
     try:
         from rich_argparse import RichHelpFormatter
 
@@ -762,7 +678,7 @@ def main() -> int:
 
     parser = SmartParser(
         prog=__about__.__title__,
-        description=root_doc,
+        description=__doc__,
         formatter_class=formatter_class,
     )
 
@@ -808,6 +724,16 @@ def main() -> int:
     )
     compile_parser.add_argument(
         "--force", action="store_true", help="Force compilation even if no input changes detected"
+    )
+    compile_parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="Fail if a script in the input directory is mentioned but not inlined (default: warn).",
+    )
+    compile_parser.add_argument(
+        "--no-isolate",
+        action="store_true",
+        help="Do not wrap executed scripts in a subshell. This is the 1.x behavior: `exit`, `cd` and `export` in a script then affect the rest of the job.",
     )
     # Traceless / output-shaping flags (composable; --traceless is the macro).
     compile_parser.add_argument(
@@ -917,39 +843,31 @@ def main() -> int:
     add_common_arguments(detect_drift_parser)
     detect_drift_parser.set_defaults(func=drift_handler)
 
-    # --- copy2local Command ---
-    copy2local_parser = subparsers.add_parser(
-        "copy2local",
-        help="Copy folder(s) from a repo to local, for testing bash in the dependent repo",
+    # --- Verify Command ---
+    verify_parser = subparsers.add_parser(
+        "verify",
+        help="Check that committed output is current and unedited. Needs no extras; made for build servers.",
+        description="Compares sources and output with the records that `compile` wrote. Does not parse YAML or compile.",
     )
-    copy2local_parser.add_argument(
-        "--repo-url",
-        default=config.copy2local_repo_url,
-        required=True,
-        help="Repository URL to copy.",
-    )
-    copy2local_parser.add_argument(
-        "--branch",
-        default=config.copy2local_branch,
-        required=True,
-        help="Branch to copy.",
-    )
-    copy2local_parser.add_argument(
-        "--copy-dir",
-        default=config.copy2local_copy_dir,
-        required=True,
-        help="Destination directory for the copy.",
-    )
-    copy2local_parser.add_argument(
-        "--source-dir",
-        default=config.copy2local_source_dir,
-        required=True,
-        help="Directory to include in the copy.",
-    )
-    add_common_arguments(copy2local_parser)
-    copy2local_parser.set_defaults(func=copy2local_handler)
+    verify_parser.add_argument("--in", dest="input_dir", help="Input directory that was compiled.")
+    verify_parser.add_argument("--out", dest="output_dir", help="Output directory to check.")
+    add_json_argument(verify_parser)
+    add_common_arguments(verify_parser)
+    verify_parser.set_defaults(func=verify_handler)
 
-    # Init Parser
+    # --- Update Schemas Command ---
+    update_schemas_parser = subparsers.add_parser(
+        "update-schemas",
+        help="Download the latest pipeline schemas. Nothing else downloads schemas.",
+        description="Fetches schemas to a per-user folder, where they replace the bundled ones until `--reset`.",
+    )
+    update_schemas_parser.add_argument(
+        "--reset", action="store_true", help="Delete downloaded schemas and go back to the bundled ones."
+    )
+    add_target_argument(update_schemas_parser)
+    add_common_arguments(update_schemas_parser)
+    update_schemas_parser.set_defaults(func=update_schemas_handler)
+
     # Init Parser
     init_parser = subparsers.add_parser(
         "init",
@@ -973,49 +891,6 @@ def main() -> int:
     )
     add_common_arguments(init_parser)
     init_parser.set_defaults(func=init_handler)  # Changed from init_handler to run_init
-
-    # --- map-deploy Command ---
-    map_deploy_parser = subparsers.add_parser(
-        "map-deploy",
-        help="Deploy files from source to target directories based on a mapping in pyproject.toml.",
-    )
-    map_deploy_parser.add_argument(
-        "--pyproject",
-        dest="pyproject_path",
-        default="pyproject.toml",
-        help="Path to the pyproject.toml file containing the [tool.bash2yaml.map] section.",
-    )
-    map_deploy_parser.add_argument(
-        "--force",
-        action="store_true",
-        help="Overwrite target files even if they have been modified since the last deployment.",
-    )
-    add_common_arguments(map_deploy_parser)
-    add_autogit_argument(map_deploy_parser)
-    map_deploy_parser.set_defaults(func=map_deploy_handler)
-
-    # --- commit-map Command ---
-    commit_map_parser = subparsers.add_parser(
-        "commit-map",
-        help=(
-            "Copy changed files from deployed directories back to their source locations based on a mapping in pyproject.toml."
-        ),
-    )
-    commit_map_parser.add_argument(
-        "--pyproject",
-        dest="pyproject_path",
-        default="pyproject.toml",
-        help="Path to the pyproject.toml file containing the [tool.bash2yaml.map] section.",
-    )
-    commit_map_parser.add_argument(
-        "--force",
-        action="store_true",
-        help=("Overwrite source files even if they have been modified since the last deployment."),
-    )
-    add_common_arguments(commit_map_parser)
-    add_autogit_argument(commit_map_parser)
-
-    commit_map_parser.set_defaults(func=commit_map_handler)
 
     # --- lint Command ---
     lint_parser = subparsers.add_parser(
@@ -1128,60 +1003,6 @@ def main() -> int:
     )
     add_common_arguments(check_pins_parser)
     check_pins_parser.set_defaults(func=check_pins_handler)
-
-    # --- Trigger Pipelines Command ---
-    trigger_parser = subparsers.add_parser(
-        "trigger-pipelines",
-        help="Trigger pipelines in one or more GitLab projects and optionally wait for completion.",
-        description=(
-            "Triggers pipelines for specified projects and refs. Can pass variables and wait for results.\n\n"
-            + "Requires GitLab connection options."
-        ),
-        formatter_class=argparse.RawTextHelpFormatter,
-    )
-    trigger_parser.add_argument(
-        "--project",
-        action="append",
-        required=True,
-        dest="project",
-        help="Specify a project and ref in 'PROJECT_ID:REF' format. Can be used multiple times.",
-    )
-    trigger_parser.add_argument(
-        "--variable",
-        action="append",
-        dest="variable",
-        help="A 'KEY=VALUE' variable to pass to all triggered pipelines. Can be used multiple times.",
-    )
-    trigger_parser.add_argument(
-        "--gitlab-url",
-        default=config.lint_gitlab_url,
-        dest="gitlab_url",
-        help="Base GitLab URL (e.g., https://gitlab.com).",
-    )
-    trigger_parser.add_argument(
-        "--token",
-        dest="token",
-        help="PRIVATE-TOKEN for API authentication.",
-    )
-    trigger_parser.add_argument(
-        "--wait",
-        action="store_true",
-        help="Wait for all triggered pipelines to complete.",
-    )
-    trigger_parser.add_argument(
-        "--timeout",
-        type=int,
-        default=1800,
-        help="Polling timeout in seconds when --wait is used (default: 1800).",
-    )
-    trigger_parser.add_argument(
-        "--poll-interval",
-        type=int,
-        default=30,
-        help="Seconds between polls when --wait is used (default: 30, min: 30).",
-    )
-    add_common_arguments(trigger_parser)
-    trigger_parser.set_defaults(func=trigger_pipelines_handler)
 
     # --- install-precommit Command ---
     install_pc = subparsers.add_parser(
@@ -1375,14 +1196,9 @@ def main() -> int:
     add_common_arguments(tl_shred)
     tl_shred.set_defaults(func=traceless_handler)
 
-    add_upgrade_commands(subparsers)
-
     if argcomplete:
         argcomplete.autocomplete(parser)
     args = parser.parse_args()
-
-    if (result := run_upgrade_command(args)) is not None:
-        return result
 
     if totalhelp and getattr(args, "totalhelp", False):
         doc = totalhelp.full_help_from_parser(parser, fmt=getattr(args, "format", "text"))
@@ -1438,10 +1254,6 @@ def main() -> int:
         args.gitlab_url = args.gitlab_url or config.lint_gitlab_url  # reuse lint config
         if not args.gitlab_url:
             check_pins_parser.error("argument --gitlab-url is required")
-    elif args.command == "trigger-pipelines":
-        args.gitlab_url = args.gitlab_url or config.lint_gitlab_url
-        if not args.gitlab_url:
-            trigger_parser.error("argument --gitlab-url is required")
     elif args.command == "validate":
         args.input_dir = args.input_dir or config.compile_input_dir
         args.output_dir = args.output_dir or config.compile_output_dir
@@ -1449,16 +1261,21 @@ def main() -> int:
             validate_parser.error(
                 "argument --in is required (or set input_dir in your bash2yaml config / BASH2YAML_INPUT_DIR)"
             )
+    elif args.command == "verify":
+        args.input_dir = args.input_dir or config.compile_input_dir
+        args.output_dir = args.output_dir or config.compile_output_dir
+        if not args.input_dir or not args.output_dir:
+            verify_parser.error("--in and --out are required (or set input_dir and output_dir in config)")
     elif args.command == "detect-drift":
         args.out = args.out or config.output_dir
         if not args.out:
             detect_drift_parser.error(
                 "argument --out is required (or set output_dir in your bash2yaml config / BASH2YAML_OUTPUT_DIR)"
             )
-    # install-precommit / uninstall-precommit / doctor / show-config / autogit / updater commands do not merge config
+    # install-precommit / uninstall-precommit / doctor / show-config / autogit do not merge config
 
     # Resolve target for target-aware commands
-    if hasattr(args, "target"):
+    if hasattr(args, "target") and args.command != "update-schemas":
         input_filename = None
         input_directory = None
         if hasattr(args, "input_dir") and args.input_dir:
@@ -1532,10 +1349,6 @@ def run_cli(args: argparse.Namespace) -> int:
         #     logger.debug("detail: %s", e.detail)
         logger.debug("trace:", exc_info=e)
         return resolve_exit_code(e)
-
-    except NameError:
-        print_install_help()
-        return ExitCode.UNINSTALLED_DEPENDENCIES
 
     except KeyboardInterrupt:
         print("Interrupted.", file=sys.stderr)

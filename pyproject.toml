@@ -7,22 +7,9 @@ authors = [{ name = "Matthew Martin", email = "matthewdeanmartin@gmail.com" }]
 keywords = ["bash-scripting", "yaml", "gitlab-ci", "github-actions", "code-generation", "ci-cd"]
 license = "MIT"
 requires-python = ">=3.11"
-dependencies = [
-    # Core enables compile, decompile, validate, and update checks
-    "ruamel.yaml>=0.18.14", # required to compile
-    # TODO: evaluate ruamel.yaml.clib
-
-    "jsonschema>=4.23.0", # required to compile
-    "importlib_resources>=6.4.5", # Used by validator
-    "toml>=0.10.2", # backwards compat, required to compile
-    "do_i_need_to_upgrade>=0.1.0",
-
-    "urllib3>=2.0.0",
-    "certifi>=2025.8.3",
-
-    # gitlab API
-    "python-gitlab>=1.0.0",
-]
+# Deliberately empty. A plain install runs `verify`, which is all most build servers need,
+# and adds no supply chain beyond this package. Everything else is an extra.
+dependencies = []
 classifiers = [
     "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Developers",
@@ -46,46 +33,29 @@ Homepage = "https://matthewdeanmartin.github.io/bash2yaml/"
 issues = "https://github.com/matthewdeanmartin/bash2yaml/issues/"
 
 [project.optional-dependencies]
-# "all" pulls in everything that isn't strictly core
-# This is to defend against supply chain risks on the build server.
-# The assumption is untrusted code is a bigger problem on a build server
-# This is not a substitute for being vigilant with your package scanning.
-all = [
-    # Speedups with native extensions
-    "rtoml>=0.13.0; python_version == '3.14'",
-    "rtoml>=0.14.0; python_version >= '3.15'",
-    "rtoml>=0.5.0; python_version < '3.14'",
-
-    # CLI
-    "argcomplete", # could be optional
-    "rich_argparse", # could be optional
-    "totalhelp",
-
-    # UI
-    "textual", # could be optional
-    "colorlog", # could be optional
-    "rich", # could be optional - interative/init/tui
-    "watchdog>=3.0.0", # optional
-    # Config
-    "tomlkit", # right now only used by init
-]
+# compile and decompile. One pure Python dependency.
+core = ["ruamel.yaml>=0.18.14"]
+# Checks YAML against the bundled JSON schemas. jsonschema depends on rpds-py, a native extension.
+validate = ["bash2yaml[core]", "jsonschema>=4.23.0"]
+# Native TOML parser.
 fast = [
+    "bash2yaml[core]",
     "rtoml>=0.13.0; python_version == '3.14'",
     "rtoml>=0.14.0; python_version >= '3.15'",
     "rtoml>=0.5.0; python_version < '3.14'",
 ]
+# Conveniences for a developer's machine.
 pure-python-features = [
-    "argcomplete",
-    "rich_argparse",
-    "totalhelp",
-    "textual",
-    "colorlog",
-    "rich",
-    "watchdog>=3.0.0",
-    "tomlkit",
+    "bash2yaml[core]",
+    "argcomplete", # tab completion
+    "rich_argparse", # colored --help
+    "totalhelp", # --totalhelp
+    "colorlog", # colored logs
+    "rich", # init and bash2yaml-interactive
+    "watchdog>=3.0.0", # compile --watch
+    "tomlkit", # init
 ]
-# Deprecated compatibility alias. The built-in best-effort runner has been removed.
-bitrab = []
+all = ["bash2yaml[validate,fast,pure-python-features]"]
 
 
 [dependency-groups]
@@ -111,7 +81,6 @@ dev = [
     "mdformat",
     # mpy
     "mypy",
-    "types-toml",
     "types-jsonschema",
     # reports
 
@@ -153,9 +122,6 @@ universal = true
 bash2yaml = "bash2yaml.__main__:main"
 b2y = "bash2yaml.__main__:main"
 
-bash2yaml-tui = "bash2yaml.tui:main"
-b2y-tui = "bash2yaml.tui:main"
-
 bash2yaml-gui = "bash2yaml.gui:main"
 b2y-gui = "bash2yaml.gui:main"
 
@@ -165,9 +131,6 @@ b2y-interactive = "bash2yaml.interactive:main"
 # legacy names
 bash2gitlab = "bash2yaml.__main__:main"
 b2gl = "bash2yaml.__main__:main"
-
-bash2gitlab-tui = "bash2yaml.tui:main"
-b2gl-tui = "bash2yaml.tui:main"
 
 bash2gitlab-gui = "bash2yaml.gui:main"
 b2gl-gui = "bash2yaml.gui:main"

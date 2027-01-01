@@ -98,8 +98,8 @@ class TestValidatorUsesBundledSchema:
         """The bundled schema must resolve without any network access."""
         from bash2yaml.utils.validate_pipeline import GitLabCIValidator
 
-        v = GitLabCIValidator(cache_dir=str(tmp_path))
-        schema = v._load_fallback_schema()
+        v = GitLabCIValidator(schema_dir=str(tmp_path))
+        schema = v.get_schema()
         assert isinstance(schema, dict)
 
     def test_fallback_schema_is_same_as_bundled_file_if_loads(self, tmp_path):
@@ -107,15 +107,15 @@ class TestValidatorUsesBundledSchema:
         from bash2yaml.utils.validate_pipeline import GitLabCIValidator
 
         bundled = _load_json(_SCHEMAS_DIR / "gitlab_ci_schema.json")
-        v = GitLabCIValidator(cache_dir=str(tmp_path))
-        fallback = v._load_fallback_schema()
+        v = GitLabCIValidator(schema_dir=str(tmp_path))
+        fallback = v.get_schema()
         assert set(bundled.keys()) == set(fallback.keys())
 
     def test_pragma_bypass_does_not_require_schema(self, tmp_path, monkeypatch):
         """Pragma bypass must short-circuit before any schema I/O."""
         from bash2yaml.utils.validate_pipeline import GitLabCIValidator
 
-        v = GitLabCIValidator(cache_dir=str(tmp_path))
+        v = GitLabCIValidator(schema_dir=str(tmp_path))
 
         # Patch get_schema to raise — pragma must prevent reaching it
         def boom():
@@ -174,17 +174,18 @@ class TestMultiSchemaReadiness:
             # Convention check: name ends with _schema
             assert missing.endswith("_schema"), f"Schema {missing} must end with _schema"
 
-    def test_validator_cache_dir_is_configurable(self, tmp_path):
-        """Cache dir must be injectable for isolation — critical for multi-target setup."""
+    def test_validator_schema_dir_is_configurable(self, tmp_path):
+        """Schema dir must be injectable for isolation — critical for multi-target setup."""
         from bash2yaml.utils.validate_pipeline import GitLabCIValidator
 
-        v = GitLabCIValidator(cache_dir=str(tmp_path))
-        assert v.cache_dir == tmp_path
+        v = GitLabCIValidator(schema_dir=str(tmp_path))
+        assert v.schema_dir == tmp_path
 
-    def test_schema_url_is_a_string(self, tmp_path):
-        """schema_url must be a string — the rewrite will make this target-dependent."""
-        from bash2yaml.utils.validate_pipeline import GitLabCIValidator
+    def test_every_target_has_a_bundled_schema_and_https_source(self):
+        from bash2yaml.targets import list_targets
+        from bash2yaml.utils.schemas import SCHEMAS, bundled_schema
 
-        v = GitLabCIValidator(cache_dir=str(tmp_path))
-        assert isinstance(v.schema_url, str)
-        assert v.schema_url.startswith("https://")
+        assert sorted(SCHEMAS) == list_targets()
+        for name, source in SCHEMAS.items():
+            assert source.url.startswith("https://")
+            assert bundled_schema(name)

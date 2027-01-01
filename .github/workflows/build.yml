@@ -28,3 +28,18 @@ jobs:
       - name: Run make check
         run: chmod +x scripts/*.sh && uv run make check
 
+  # Installs what users install. The job above has every extra, which hides missing imports.
+  wheel:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+
+      - name: Check the bare and core wheels
+        run: bash scripts/check_wheel.sh

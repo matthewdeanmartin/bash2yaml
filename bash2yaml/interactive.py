@@ -13,6 +13,7 @@ from typing import Any
 from bash2yaml import __about__
 from bash2yaml.config import config
 from bash2yaml.install_help import print_install_help
+from bash2yaml.targets import list_targets
 
 try:
     from rich import box
@@ -61,18 +62,16 @@ class InteractiveInterface:
             ("5", "validate", "Validate YAML against GitLab JSON schema"),
             ("6", "detect-uncompiled", "Detect if input files changed since last compilation"),
             ("7", "init", "Initialize new bash2yaml project"),
-            ("8", "copy2local", "Copy folder(s) from repository to local"),
-            ("9", "map-deploy", "Deploy files based on pyproject.toml mapping"),
-            ("10", "commit-map", "Copy changed files back to source locations"),
-            ("11", "detect-drift", "Detect if generated files have been edited"),
-            ("12", "doctor", "Run health checks on project and environment"),
-            ("13", "show-config", "Display current configuration"),
-            ("14", "install-precommit", "Install Git pre-commit hook"),
-            ("15", "uninstall-precommit", "Remove Git pre-commit hook"),
-            ("16", "check-pins", "Analyze and suggest pinning GitLab CI includes"),
-            ("17", "trigger-pipelines", "Trigger pipelines in GitLab projects"),
-            ("18", "autogit", "Manually trigger autogit process"),
-            ("19", "traceless", "Zero-footprint workflow: adopt/compile/verify/shred (state lives outside the repo)"),
+            ("8", "detect-drift", "Detect if generated files have been edited"),
+            ("9", "doctor", "Run health checks on project and environment"),
+            ("10", "show-config", "Display current configuration"),
+            ("11", "install-precommit", "Install Git pre-commit hook"),
+            ("12", "uninstall-precommit", "Remove Git pre-commit hook"),
+            ("13", "check-pins", "Analyze and suggest pinning GitLab CI includes"),
+            ("14", "autogit", "Manually trigger autogit process"),
+            ("15", "traceless", "Zero-footprint workflow: adopt/compile/verify/shred (state lives outside the repo)"),
+            ("16", "verify", "Check that committed output is current and unedited"),
+            ("17", "update-schemas", "Download the latest pipeline schemas"),
             ("q", "quit", "Exit interactive interface"),
         ]
 
@@ -245,69 +244,6 @@ class InteractiveInterface:
 
         return params
 
-    def handle_copy2local_command(self) -> dict[str, Any]:
-        """Handle copy2local command configuration."""
-        self.console.print("\n[bold cyan]Copy2Local Command Configuration[/bold cyan]")
-
-        params = {}
-
-        # Repository URL
-        repo_url = Prompt.ask("Repository URL")
-        params["repo_url"] = repo_url
-
-        # Branch
-        branch = Prompt.ask("Branch name", default="main")
-        params["branch"] = branch
-
-        # Source directory
-        source_dir = Prompt.ask("Source directory in repository")
-        params["source_dir"] = source_dir
-
-        # Copy directory
-        copy_dir = Prompt.ask("Local destination directory")
-        params["copy_dir"] = copy_dir
-
-        # Common options
-        params.update(self.get_common_options())
-
-        return params
-
-    def handle_map_deploy_command(self) -> dict[str, Any]:
-        """Handle map-deploy command configuration."""
-        self.console.print("\n[bold cyan]Map-Deploy Command Configuration[/bold cyan]")
-
-        params: dict[str, Any] = {}
-
-        # Pyproject.toml path
-        pyproject_path = Prompt.ask("Path to pyproject.toml", default="pyproject.toml")
-        params["pyproject_path"] = pyproject_path
-
-        # Force option
-        params["force"] = Confirm.ask("Force overwrite target files?", default=False)
-
-        # Common options
-        params.update(self.get_common_options())
-
-        return params
-
-    def handle_commit_map_command(self) -> dict[str, Any]:
-        """Handle commit-map command configuration."""
-        self.console.print("\n[bold cyan]Commit-Map Command Configuration[/bold cyan]")
-
-        params: dict[str, Any] = {}
-
-        # Pyproject.toml path
-        pyproject_path = Prompt.ask("Path to pyproject.toml", default="pyproject.toml")
-        params["pyproject_path"] = pyproject_path
-
-        # Force option
-        params["force"] = Confirm.ask("Force overwrite source files?", default=False)
-
-        # Common options
-        params.update(self.get_common_options())
-
-        return params
-
     def handle_detect_drift_command(self) -> dict[str, Any]:
         """Handle detect-drift command configuration."""
         self.console.print("\n[bold cyan]Detect-Drift Command Configuration[/bold cyan]")
@@ -450,56 +386,6 @@ class InteractiveInterface:
 
         return params
 
-    def handle_trigger_pipelines_command(self) -> dict[str, Any]:
-        """Handle trigger-pipelines command configuration."""
-        self.console.print("\n[bold cyan]Trigger-Pipelines Command Configuration[/bold cyan]")
-
-        params: dict[str, Any] = {}
-
-        # GitLab URL
-        gitlab_url = Prompt.ask("GitLab URL", default=config.lint_gitlab_url or "https://gitlab.com")
-        params["gitlab_url"] = gitlab_url
-
-        # Token
-        token = Prompt.ask("GitLab token (required)")
-        params["token"] = token
-
-        # Projects to trigger
-        self.console.print("\n[yellow]Enter projects in format 'PROJECT_ID:REF' (e.g., '123:main')[/yellow]")
-        projects = []
-        while True:
-            project = Prompt.ask("Project (press Enter to finish)", default="")
-            if not project:
-                break
-            projects.append(project)
-        params["project"] = projects
-
-        # Variables
-        self.console.print("\n[yellow]Enter variables in format 'KEY=VALUE' (optional)[/yellow]")
-        variables = []
-        while True:
-            variable = Prompt.ask("Variable (press Enter to finish)", default="")
-            if not variable:
-                break
-            variables.append(variable)
-        if variables:
-            params["variable"] = variables
-
-        # Wait for completion
-        params["wait"] = Confirm.ask("Wait for pipelines to complete?", default=False)
-
-        if params["wait"]:
-            timeout = Prompt.ask("Timeout in seconds", default="1800")
-            params["timeout"] = int(timeout)
-
-            poll_interval = Prompt.ask("Poll interval in seconds", default="30")
-            params["poll_interval"] = int(poll_interval)
-
-        # Common options
-        params.update(self.get_common_options())
-
-        return params
-
     def handle_traceless_command(self) -> dict[str, Any]:
         """Handle traceless command group configuration."""
         self.console.print("\n[bold cyan]Traceless Command Configuration[/bold cyan]")
@@ -534,6 +420,23 @@ class InteractiveInterface:
         params.update(self.get_common_options())
 
         return params
+
+    def handle_verify_command(self) -> dict[str, Any]:
+        """Handle verify command configuration."""
+        self.console.print("\n[bold cyan]Verify Command Configuration[/bold cyan]")
+        return {
+            "input_dir": Prompt.ask("Input directory", default=config.compile_input_dir or "."),
+            "output_dir": Prompt.ask("Output directory", default=config.compile_output_dir or "./output"),
+        }
+
+    def handle_update_schemas_command(self) -> dict[str, Any]:
+        """Handle update-schemas command configuration."""
+        self.console.print("\n[bold cyan]Update-Schemas Command Configuration[/bold cyan]")
+        target = Prompt.ask("Platform", choices=["all", *list_targets()], default="all")
+        return {
+            "target": None if target == "all" else target,
+            "reset": Confirm.ask("Go back to the bundled schemas instead of downloading?", default=False),
+        }
 
     def handle_autogit_command(self) -> dict[str, Any]:
         """Handle autogit command configuration."""
@@ -579,9 +482,7 @@ class InteractiveInterface:
             autogit_handler,
             check_pins_handler,
             clean_handler,
-            commit_map_handler,
             compile_handler,
-            copy2local_handler,
             decompile_handler,
             doctor_handler,
             drift_handler,
@@ -589,12 +490,12 @@ class InteractiveInterface:
             init_handler,
             install_precommit_handler,
             lint_handler,
-            map_deploy_handler,
             show_config_handler,
             traceless_handler,
-            trigger_pipelines_handler,
             uninstall_precommit_handler,
+            update_schemas_handler,
             validate_handler,
+            verify_handler,
         )
 
         # Create a namespace object with the parameters
@@ -609,18 +510,16 @@ class InteractiveInterface:
             "validate": validate_handler,
             "detect-uncompiled": handle_change_detection_commands,
             "init": init_handler,
-            "copy2local": copy2local_handler,
-            "map-deploy": map_deploy_handler,
-            "commit-map": commit_map_handler,
             "detect-drift": drift_handler,
             "doctor": doctor_handler,
             "show-config": show_config_handler,
             "install-precommit": install_precommit_handler,
             "uninstall-precommit": uninstall_precommit_handler,
             "check-pins": check_pins_handler,
-            "trigger-pipelines": trigger_pipelines_handler,
             "autogit": autogit_handler,
             "traceless": traceless_handler,
+            "verify": verify_handler,
+            "update-schemas": update_schemas_handler,
         }
 
         handler = handlers.get(command)
@@ -657,18 +556,16 @@ class InteractiveInterface:
                     "5": ("validate", self.handle_validate_command),
                     "6": ("detect-uncompiled", self.handle_detect_uncompiled_command),
                     "7": ("init", self.handle_init_command),
-                    "8": ("copy2local", self.handle_copy2local_command),
-                    "9": ("map-deploy", self.handle_map_deploy_command),
-                    "10": ("commit-map", self.handle_commit_map_command),
-                    "11": ("detect-drift", self.handle_detect_drift_command),
-                    "12": ("doctor", self.handle_doctor_command),
-                    "13": ("show-config", self.handle_show_config_command),
-                    "14": ("install-precommit", lambda: self.handle_precommit_command(True)),
-                    "15": ("uninstall-precommit", lambda: self.handle_precommit_command(False)),
-                    "16": ("check-pins", self.handle_check_pins_command),
-                    "17": ("trigger-pipelines", self.handle_trigger_pipelines_command),
-                    "18": ("autogit", self.handle_autogit_command),
-                    "19": ("traceless", self.handle_traceless_command),
+                    "8": ("detect-drift", self.handle_detect_drift_command),
+                    "9": ("doctor", self.handle_doctor_command),
+                    "10": ("show-config", self.handle_show_config_command),
+                    "11": ("install-precommit", lambda: self.handle_precommit_command(True)),
+                    "12": ("uninstall-precommit", lambda: self.handle_precommit_command(False)),
+                    "13": ("check-pins", self.handle_check_pins_command),
+                    "14": ("autogit", self.handle_autogit_command),
+                    "15": ("traceless", self.handle_traceless_command),
+                    "16": ("verify", self.handle_verify_command),
+                    "17": ("update-schemas", self.handle_update_schemas_command),
                 }
 
                 if choice in command_map:

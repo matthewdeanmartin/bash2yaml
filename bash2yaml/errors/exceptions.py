@@ -29,5 +29,16 @@ class CompileError(Bash2YamlError):
     """Error occurred during compilation process."""
 
 
+class MissingExtra(Bash2YamlError):
+    """A command needs an optional dependency that is not installed."""
+
+    def __init__(self, extra: str, module: str):
+        super().__init__(
+            f"This command needs '{module}', which is not installed. Run: pip install \"bash2yaml[{extra}]\""
+        )
+        self.extra = extra
+        self.module = module
+
+
 class CompilationNeeded(Bash2YamlError):
     """Detected uncompiled changes requiring compilation."""

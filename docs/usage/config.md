@@ -93,6 +93,7 @@ js = "#!/usr/bin/env node"
 # You could, for example, have a different output directory just for compiling.
 # output_dir = "ci/compiled"
 watch = false # Default for --watch flag
+isolate = true # false inlines executed scripts without a subshell, as 1.x did
 
 [decompile]
 # Overrides for the 'decompile' command.
@@ -111,16 +112,4 @@ project_id = 12345678
 ref = "main"
 include_merged_yaml = false
 timeout = 30.0 # 30-second timeout for API requests
-
-[copy2local]
-# Default settings for the 'copy2local' command.
-repo_url = "git@gitlab.com:your-group/your-project.git"
-branch = "main"
-source_dir = "ci/src"
-copy_dir = "local-test-project/ci"
-
-[map]
-# Default settings for 'map-deploy' and 'commit-map' commands.
-pyproject_path = "pyproject.toml"
-force = false
 ```

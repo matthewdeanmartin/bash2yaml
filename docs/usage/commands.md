@@ -19,6 +19,7 @@ Its primary actions include:
 - **Generating Hashes**: For each file it generates, it also creates a corresponding `.hash` file. This file contains a
   checksum of the generated file's content and is used by other commands like `clean` and `detect-drift` to verify file
   integrity.
+- **Writing a manifest**: It records the hash of every source in `<out>/.bash2yaml/manifest.json`, which `verify` reads.
 
 ### Workflow
 
@@ -43,6 +44,8 @@ The `compile` command is central to the `bash2yaml` workflow.
 - `--parallelism <int>`: Maximum worker processes, capped by CPU count. Five or more files use parallel workers when this is greater than one; otherwise compilation is sequential.
 - `--watch`: Enables watch mode. The command will continue running and automatically re-compile whenever a source file
   changes.
+- `--strict`: Fail when a script in the input directory is mentioned but not inlined. The default is a warning.
+- `--no-isolate`: Do not wrap executed scripts in a subshell. See [Executed and sourced scripts](#executed-and-sourced-scripts).
 - `--dry-run`: Simulates the compilation process and reports what would be changed without writing any files.
 - `--json`: Emit a machine-readable JSON report on stdout (logs move to stderr). Useful for scripting.
 - `--no-header` / `--no-fences` / `--no-hash` / `--in-place` / `--state-dir <path>` / `--traceless`:
@@ -89,7 +92,34 @@ parallelism = 4
 input_dir = "ci-sources"
 output_dir = "gitlab-ci"
 watch = false
+isolate = true  # false is the same as --no-isolate
 ```
+
+### Executed and sourced scripts
+
+How you call a script decides how it is inlined, so that the compiled job behaves like the original:
+
+- **Executed** (`./build.sh`, `bash build.sh`): wrapped in `( ... )`. An `exit` ends the script and not the job, and
+  `cd`, `set` and `export` stay inside it.
+- **Sourced** (`. ./env.sh`, `source env.sh`): not wrapped. Use this for a script whose job is to `export` variables,
+  which is common in `before_script`.
+
+Compile warns when an executed script exports variables that later commands cannot see.
+
+One difference remains: a subshell inherits the job's `set -e`, so a script that ignored errors when run on its own
+stops at the first one. PowerShell scripts are never wrapped.
+
+### Pragmas
+
+| Pragma | In YAML, on a script line | In a `.sh` file |
+|---|---|---|
+| `# Pragma: do-not-inline` | Leaves the line alone | Keeps this `source` line as it is |
+| `# Pragma: do-not-inline-next-line` | | Same, for the next line |
+| `# Pragma: start-do-not-inline`, `end-do-not-inline` | | Same, for a block |
+| `# Pragma: drop-line` | | Leaves this line out of the compiled file |
+| `# Pragma: drop-next-line` | | Same, for the next line |
+| `# Pragma: start-drop`, `end-drop` | | Same, for a block |
+| `# Pragma: allow-outside-root` | | Allows a `source` from outside the repository |
 
 ### Quirks
 
@@ -108,7 +138,7 @@ The tool does not perform variable expansion. If a script path is defined with a
 (e.g., `script: ./.scripts/$CI_JOB_STAGE/deploy.sh`), the extract_script_path function will fail to find a real file on
 the filesystem, as it will look for a path containing the literal string `"$CI_JOB_STAGE"`.
 
-`!Reference` is not understood by ruamel yaml and has to be left as-is.
+`!reference` can only be resolved by GitLab, so it is left as it is.
 
 Bash line continuations, e.g. `\` are not valid in yaml e.g.
 
@@ -142,7 +172,8 @@ into corresponding `.sh` files containing `export` statements. Works with any su
 it extracts `run:` blocks from steps; for GitLab, it extracts `script:` arrays.
 
 The original YAML file is modified to replace the inline script blocks with commands that execute the newly created
-external script files (e.g., `script: ./my-job.sh` or `run: ./scripts/build.sh`). This is extremely useful for
+external script files (e.g., `script: . ./my-job.sh`). They are sourced rather than executed, because the original
+lines ran in the job's own shell. Jobs whose names reduce to the same file name get numbered files, such as `build-2.sh`. This is extremely useful for
 migrating an existing CI/CD configuration into a `bash2yaml`-managed project structure.
 
 ### Workflow
@@ -376,27 +407,36 @@ output_dir = "dist"
 
 ______________________________________________________________________
 
-## Debugging in "remote" repos
+## Command: `verify`
 
-After you centralize your scripts, they no longer are in the same location as the code that it acts on. If your
-code compiles Java, you can't check if it compiles java without a pipeline, or using the map or copy2local options
-to deploy your code to the other locations on your workstation.
+### Description
 
-### `map-deploy` & `commit-map`
+Checks that compiled output matches its sources, without compiling. It needs no extras and no network, which makes it
+the right command for a build server.
 
-- **Description**: These commands work together to sync files between a central source and one or more target locations,
-  typically for developing and testing shared scripts in other repositories.
-  - `map-deploy`: Copies files *from* the source *to* the target directories defined in the config.
-  - `commit-map`: Copies modified files *from* the target directories back *to* the source.
-- **Workflow**: A developer would `map-deploy` to a local checkout of a dependent project, test their script changes,
-  and then `commit-map` to save those changes back to the central repository.
-- **Usage**: `bash2yaml map-deploy`, `bash2yaml commit-map`
+It exits 1 and lists the problems when:
 
-### `copy2local`
+- a source was changed, added or deleted since the last compile, including sources outside the input directory
+- an output file was edited by hand or is missing
+- the last compile did not finish, or its records are missing
 
-- **Description**: A utility to fetch a specific directory from a remote Git repository and place it in a local
-  directory. It can clone via SSH or download an archive over HTTP/S.
-- **Usage**: `bash2yaml copy2local --repo-url <url> --branch <branch> --source-dir <path> --copy-dir <path>`
+`compile` writes the records to `<out>/.bash2yaml/`. Commit that folder.
+
+It does not notice that a newer bash2yaml would generate something different. Recompile after upgrading.
+
+This is not `traceless verify`, which checks that a repo shows no sign of bash2yaml.
+
+### Parameters
+
+- `--in <path>`: The input directory. Defaults to `input_dir` in your configuration.
+- `--out <path>`: The output directory. Defaults to `output_dir` in your configuration.
+- `--json`: Print `{"command": "verify", "ok": ..., "problems": [...]}`.
+
+### CLI Usage and Examples
+
+```bash
+bash2yaml verify --in src --out compiled
+```
 
 ______________________________________________________________________
 
@@ -442,13 +482,13 @@ ______________________________________________________________________
 - **Workflow**: A debugging utility for troubleshooting configuration issues.
 - **Usage**: `bash2yaml show-config`
 
-### `upgrade` & `check-updates`
+### `update-schemas`
 
-- **Description**: Integrated self-update commands powered by `do_i_need_to_upgrade`. `upgrade` uses the current install
-  method when possible; `check-updates` reports available upgrades without changing anything.
-- **Workflow**: Maintenance helpers for normal CLI use. `bash2yaml` also performs a cached startup check and refreshes
-  the upgrade cache in the background during ordinary runs.
-- **Usage**: `bash2yaml upgrade --check`, `bash2yaml check-updates`
+- **Description**: Downloads the latest JSON schemas to a folder for your user, where they replace the bundled ones for
+  `compile`, `decompile` and `validate`. This is the only command that downloads schemas.
+- **Workflow**: Use it when a platform has added syntax that your version of bash2yaml rejects.
+- **Usage**: `bash2yaml update-schemas`, `bash2yaml update-schemas --target github`
+- **Undo**: `bash2yaml update-schemas --reset`
 
 ### `check-pins`
 
@@ -462,20 +502,6 @@ ______________________________________________________________________
   - `--oauth-token`: OAuth bearer token (alternative to `--token`)
   - `--pin-all`: Suggest pinning to latest commit SHA if no tags available (default: only suggest tags)
   - `--json`: Output results in JSON format instead of a table
-
-### `trigger-pipelines`
-
-- **Description**: Triggers pipelines in one or more GitLab projects and optionally waits for them to complete. Useful for orchestrating CI/CD workflows across multiple projects.
-- **Workflow**: An orchestration tool for coordinating multi-project pipelines.
-- **Usage**: `bash2yaml trigger-pipelines --project 123:main --project 456:develop --gitlab-url https://gitlab.com --token <token> --wait`
-- **Parameters**:
-  - `--project`: Specify project and ref in `PROJECT_ID:REF` format (can be used multiple times)
-  - `--variable`: Pass `KEY=VALUE` variables to all triggered pipelines (can be used multiple times)
-  - `--gitlab-url`: Base GitLab URL (e.g., `https://gitlab.com`)
-  - `--token`: GitLab private token for API authentication
-  - `--wait`: Wait for all triggered pipelines to complete
-  - `--timeout`: Polling timeout in seconds when `--wait` is used (default: 1800)
-  - `--poll-interval`: Seconds between polls when `--wait` is used (default: 30, min: 30)
 
 ## Compilation paths, failures, and recovery
 

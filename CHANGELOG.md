@@ -4,6 +4,46 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+### Removed
+- All required dependencies. `pip install bash2yaml` now installs nothing else and can run `verify`. For `compile` and `decompile`, install `bash2yaml[core]`; for everything, `bash2yaml[all]`. **If you install plain `bash2yaml` today and run `compile`, change it to `bash2yaml[core]`.**
+- `map-deploy`, `commit-map` and `copy2local`, with their `[map]` and `[copy2local]` settings. Instead, run `bash2yaml compile --in src --out ../other-repo --in-place --no-hash`.
+- `trigger-pipelines`. Use `glab ci run` or `gh workflow run`. `python-gitlab` and `requests` are no longer used.
+- `upgrade`, `check-updates` and the automatic update check that ran on every command.
+- The terminal UI (`bash2yaml-tui`, `b2y-tui`, `bash2gitlab-tui`, `b2gl-tui`). The GUI and the interactive prompts stay.
+- The deprecated `[bitrab]` extra.
+
+### Changed
+- **Executed scripts now run in a subshell.** `./build.sh` and `bash build.sh` are inlined inside `( ... )`, so `exit`, `cd`, `set` and `export` stay inside the script, as they did when it was its own process. If later commands need its exports, call it with `. ./env.sh`; compile warns when this looks necessary. `--no-isolate`, or `isolate = false` under `[compile]`, restores the 1.x output.
+- `# Pragma: do-not-inline` and its next-line and block forms now keep the lines in a `.sh` file instead of deleting them. To delete lines, use the new `drop-line`, `drop-next-line`, `start-drop` and `end-drop`.
+- Validation uses the schemas bundled with the package and never the network, so the same version always gives the same answer. 1.x preferred whatever was on the GitLab main branch or SchemaStore that day.
+- `compile` and `decompile` skip schema validation when `jsonschema` is not installed. Install `bash2yaml[validate]` to keep it.
+- `decompile` calls extracted scripts with `. ./job.sh` instead of `./job.sh`, because the original lines ran in the shell of the job.
+- Change detection notices whitespace, so reindenting a Python script triggers a compile. Every project recompiles once after upgrading.
+- A command that needs a missing extra always says which one to install. Before, it exited 8 silently when not interactive.
+
+### Added
+- `verify` checks that committed output is current and unedited, without compiling. It needs no dependencies and no network, so it is the command for build servers. Commit `<out>/.bash2yaml/` so that it has something to check against.
+- `update-schemas` downloads the latest pipeline schemas. `--reset` goes back to the bundled ones.
+- `compile` warns when it leaves a local script un-inlined, for example `./build.sh --flag`. `--strict` makes that an error.
+- The GUI and the interactive prompts offer `verify` and `update-schemas`. The GUI also has checkboxes for `--strict` and for compiling into another repository.
+
+### Fixed
+- An `exit 0` in an inlined script ended the whole job successfully and skipped every later command.
+- GitHub workflows with a one-line `run: some command` failed to compile, because the command was turned into a list.
+- `script: !reference [.job, script]` was replaced by the literal text of the reference.
+- GitLab scripts in anchored templates, in `default:` and in the `pages` job were silently not inlined. Anchors and aliases now survive compilation.
+- `# Pragma: do-not-inline` was ignored on shell script lines in YAML, although the error message recommends it.
+- `compile` did nothing when the output had been deleted, or when compiling to a second output directory that was out of date.
+- `decompile` overwrote one script with another when names collided: jobs such as `Build` and `build`, GitHub steps with the same name, or jobs in two files in one folder.
+- `validate` checked everything as GitLab CI, whatever the `--target`, when there were more than five files.
+- GitLab component headers with `spec: component:` were rejected.
+- Without the optional packages, `install-precommit` and `uninstall-precommit` failed.
+- On Windows, writes are retried when a virus scanner briefly holds the file.
+
+### Security
+- `check-pins` and `doctor` no longer send GitLab tokens along when a server redirects to another host.
+
 ## [1.0.0] - 2026-09-10
 ### Changed
 - Minimum supported Python version is now 3.11; tooling and test matrices use the new baseline.

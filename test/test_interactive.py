@@ -153,69 +153,6 @@ class TestCheckPinsHandler:
         assert params["json"] is False
 
 
-class TestTriggerPipelinesHandler:
-    """Test the trigger-pipelines command handler."""
-
-    def test_handle_trigger_pipelines_single_project(self, interface, mock_prompt, mock_confirm):
-        """Test trigger-pipelines with one project and no variables."""
-        # Arrange
-        mock_prompt.ask.side_effect = [
-            "https://gitlab.com",  # gitlab_url
-            "glpat-token",  # token
-            "123:main",  # first project
-            "",  # end projects
-            "",  # end variables
-        ]
-        mock_confirm.ask.side_effect = [
-            False,  # wait
-            False,  # dry_run
-            False,  # verbose
-            False,  # quiet
-        ]
-
-        # Act
-        params = interface.handle_trigger_pipelines_command()
-
-        # Assert
-        assert params["gitlab_url"] == "https://gitlab.com"
-        assert params["token"] == "glpat-token"
-        assert params["project"] == ["123:main"]
-        assert "variable" not in params
-        assert params["wait"] is False
-
-    def test_handle_trigger_pipelines_with_wait_and_variables(self, interface, mock_prompt, mock_confirm):
-        """Test trigger-pipelines with wait enabled and variables."""
-        # Arrange
-        mock_prompt.ask.side_effect = [
-            "https://gitlab.internal",  # gitlab_url
-            "token123",  # token
-            "456:dev",  # first project
-            "789:staging",  # second project
-            "",  # end projects
-            "ENV=prod",  # first variable
-            "DEBUG=true",  # second variable
-            "",  # end variables
-            "3600",  # timeout
-            "60",  # poll_interval
-        ]
-        mock_confirm.ask.side_effect = [
-            True,  # wait
-            False,  # dry_run
-            False,  # verbose
-            False,  # quiet
-        ]
-
-        # Act
-        params = interface.handle_trigger_pipelines_command()
-
-        # Assert
-        assert params["project"] == ["456:dev", "789:staging"]
-        assert params["variable"] == ["ENV=prod", "DEBUG=true"]
-        assert params["wait"] is True
-        assert params["timeout"] == 3600
-        assert params["poll_interval"] == 60
-
-
 class TestAutogitHandler:
     """Test the autogit command handler."""
 

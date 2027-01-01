@@ -9,12 +9,3 @@ project_id = 123
 [tool.bash2yaml.decompile]
 input_folder = "src"
 output_dir = "out"
-
-[tool.bash2yaml.copy2local]
-repo_url = "https://github.com/matthewdeanmartin/bash2yaml.git"
-branch = "main"
-source_dir = "compiled"
-copy_dir = "templates"
-
-[tool.bash2yaml.map.map]
-"compiled/python" = "my_microserivce/gitlab-scripts"

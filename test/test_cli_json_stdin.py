@@ -20,14 +20,11 @@ BUILD_SH = '#!/bin/bash\necho "step one"\necho "step two"\n'
 
 @pytest.fixture(autouse=True)
 def cli_env(monkeypatch):
-    """Neutralize update checks / argcomplete, keep logging configurable."""
+    """Neutralize argcomplete, keep logging configurable."""
     import bash2yaml.__main__ as m
 
     if m.argcomplete:
         monkeypatch.setattr(m.argcomplete, "autocomplete", lambda *a, **k: None)
-    monkeypatch.setattr(m, "upgrade_startup_report", lambda: None)
-    monkeypatch.setattr(m, "upgrade_exit_report", lambda: None)
-    monkeypatch.setattr(m, "render_upgrade_notice", lambda report: None)
     monkeypatch.setattr(m.logging.config, "dictConfig", lambda cfg: None)
     # enable_quiet_attribution sets this for child processes. setenv (not
     # delenv) registers an undo even when the var was absent, so the flag set

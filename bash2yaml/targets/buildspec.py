@@ -151,10 +151,9 @@ class BuildspecTarget(BaseTarget):
 
         AWS CodeBuild has no official lint API — schema validation only.
         """
-        from bash2yaml.utils.validate_pipeline_buildspec import BuildspecValidator
+        from bash2yaml.utils.validate_pipeline import SchemaValidator
 
-        validator = BuildspecValidator()
-        return validator.validate_buildspec(yaml_content)
+        return SchemaValidator("buildspec").validate(yaml_content)
 
     # ------------------------------------------------------------------
     # Decompile support

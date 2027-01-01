@@ -32,6 +32,7 @@ CONFIG_STRUCTURE = {
         ("output_dir", "compile_output_dir"),
         ("parallelism", "compile_parallelism"),
         ("watch", "compile_watch"),
+        ("isolate", "compile_isolate"),
     ],
     "Decompile Command (`[decompile]`)": [
         ("input_file", "decompile_input_file"),
@@ -48,20 +49,10 @@ CONFIG_STRUCTURE = {
         ("parallelism", "lint_parallelism"),
         ("timeout", "lint_timeout"),
     ],
-    "Copy2Local Command (`[copy2local]`)": [
-        ("repo_url", "copy2local_repo_url"),
-        ("branch", "copy2local_branch"),
-        ("source_dir", "copy2local_source_dir"),
-        ("copy_dir", "copy2local_copy_dir"),
-    ],
-    "Map Commands (`[map]`)": [
-        ("pyproject_path", "map_pyproject_path"),
-        ("force", "map_force"),
-    ],
 }
 
 # Known sections used for parsing property names
-_SECTIONS = {"compile", "decompile", "lint", "copy2local", "map"}
+_SECTIONS = {"compile", "decompile", "lint"}
 
 
 def _parse_prop_name(prop_name: str) -> tuple[str, str | None]:

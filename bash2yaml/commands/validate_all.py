@@ -4,15 +4,16 @@ Validates input folder and output folder assuming all yaml is pipeline yaml.
 
 from __future__ import annotations
 
-import os
 import json
+import os
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
 
+from bash2yaml.errors.exceptions import MissingExtra
 from bash2yaml.targets.base import BaseTarget
 from bash2yaml.utils.terminal_colors import Colors
-from bash2yaml.utils.validate_pipeline import GitLabCIValidator, ValidationResult, validate_gitlab_ci_yaml
+from bash2yaml.utils.validate_pipeline import ValidationResult, schema_validation_available, validate_gitlab_ci_yaml
 
 
 def find_yaml_files(directory: Path) -> list[Path]:
@@ -149,19 +150,31 @@ def run_validate_all(
     Returns:
         Exit code (0 for success, 1 for validation failures, 2 for errors).
     """
+    if not schema_validation_available():
+        raise MissingExtra("validate", "jsonschema")
     say = (lambda *_a, **_k: None) if as_json else print
     try:
         # Validate input directory exists
         if not input_dir.exists():
             say(f"{Colors.FAIL}Error: Input directory does not exist: {input_dir}{Colors.ENDC}")
             if as_json:
-                print(json.dumps({"command": "validate", "error": f"Input directory does not exist: {input_dir}"}, ensure_ascii=False))
+                print(
+                    json.dumps(
+                        {"command": "validate", "error": f"Input directory does not exist: {input_dir}"},
+                        ensure_ascii=False,
+                    )
+                )
             return 2
 
         if not input_dir.is_dir():
             say(f"{Colors.FAIL}Error: Input path is not a directory: {input_dir}{Colors.ENDC}")
             if as_json:
-                print(json.dumps({"command": "validate", "error": f"Input path is not a directory: {input_dir}"}, ensure_ascii=False))
+                print(
+                    json.dumps(
+                        {"command": "validate", "error": f"Input path is not a directory: {input_dir}"},
+                        ensure_ascii=False,
+                    )
+                )
             return 2
 
         # Find all YAML files
@@ -185,10 +198,6 @@ def run_validate_all(
                 result = validate_single_file(yaml_file, target=target)
                 results.append(result)
         else:
-            # prime the cache or we get n schema downloads and n attempts to save it to disk
-            validator = GitLabCIValidator()
-            validator.get_schema()
-
             # Parallel processing for larger number of files
             max_workers = parallelism if parallelism else os.cpu_count()
             say(f"{Colors.OKBLUE}Using parallel processing with {max_workers} workers{Colors.ENDC}")
@@ -197,7 +206,7 @@ def run_validate_all(
             with ProcessPoolExecutor(max_workers=max_workers) as executor:
                 # Submit all validation tasks
                 future_to_file = {
-                    executor.submit(validate_single_file, yaml_file): yaml_file for yaml_file in yaml_files
+                    executor.submit(validate_single_file, yaml_file, target): yaml_file for yaml_file in yaml_files
                 }
 
                 # Collect results as they complete

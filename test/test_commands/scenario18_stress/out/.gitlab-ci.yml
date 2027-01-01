@@ -14,8 +14,13 @@ default:
   before_script:
   - |-
     # >>> BEGIN inline: default_before.sh
+    (
           echo "Global before_script (runs before each job unless overridden)"
+    )
     # <<< END inline
+
+
+# Workflow rules
 workflow:
   rules:
   - if: $CI_COMMIT_BRANCH == "main"
@@ -55,9 +60,11 @@ lint:
   script:
   - |-
     # >>> BEGIN inline: lint.sh
+    (
     echo "Linting..."
     pip install ruff
     ruff check .
+    )
     # <<< END inline
   rules:
   - if: '$CI_COMMIT_MESSAGE =~ /skip-lint/'
@@ -97,8 +104,10 @@ test:py312:
   script:
   - |-
     # >>> BEGIN inline: test12.sh
+    (
     pip install pytest
     pytest -vv
+    )
     # <<< END inline
   needs: [lint]
 
@@ -111,9 +120,11 @@ build:docker:
   script:
   - |-
     # >>> BEGIN inline: docker.sh
+    (
     echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
     docker build -t "$CI_REGISTRY_IMAGE:$CI_COMMIT_SHORT_SHA" .
     docker push "$CI_REGISTRY_IMAGE:$CI_COMMIT_SHORT_SHA"
+    )
     # <<< END inline
   only:
   - branches

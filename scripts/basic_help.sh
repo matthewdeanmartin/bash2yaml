@@ -36,14 +36,12 @@ check "bash2yaml --help" run_bash2yaml --help
 check "bash2yaml compile --help" run_bash2yaml compile --help
 check "bash2yaml clean --help" run_bash2yaml clean --help
 check "bash2yaml decompile --help" run_bash2yaml decompile --help
+check "bash2yaml verify --help" run_bash2yaml verify --help
+check "bash2yaml update-schemas --help" run_bash2yaml update-schemas --help
 check "bash2yaml detect-drift --help" run_bash2yaml detect-drift --help
-check "bash2yaml copy2local --help" run_bash2yaml copy2local --help
 check "bash2yaml init --help" run_bash2yaml init --help
-check "bash2yaml map-deploy --help" run_bash2yaml map-deploy --help
-check "bash2yaml commit-map --help" run_bash2yaml commit-map --help
 check "bash2yaml lint --help" run_bash2yaml lint --help
 check "bash2yaml check-pins --help" run_bash2yaml check-pins --help
-check "bash2yaml trigger-pipelines --help" run_bash2yaml trigger-pipelines --help
 check "bash2yaml install-precommit --help" run_bash2yaml install-precommit --help
 check "bash2yaml uninstall-precommit --help" run_bash2yaml uninstall-precommit --help
 check "bash2yaml doctor --help" run_bash2yaml doctor --help
@@ -51,8 +49,6 @@ check "bash2yaml show-config --help" run_bash2yaml show-config --help
 check "bash2yaml detect-uncompiled --help" run_bash2yaml detect-uncompiled --help
 check "bash2yaml validate --help" run_bash2yaml validate --help
 check "bash2yaml autogit --help" run_bash2yaml autogit --help
-check "bash2yaml upgrade --help" run_bash2yaml upgrade --help
-check "bash2yaml check-updates --help" run_bash2yaml check-updates --help
 
 echo ""
 echo "=== Results: ${PASS} passed, ${FAIL} failed ==="

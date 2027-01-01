@@ -188,7 +188,7 @@ class TestInlineBashSourcePragmas:
         # do-not-inline pragma on source line
         main.write_text("#!/bin/bash\nsource lib.sh # Pragma: do-not-inline\necho main\n")
         result = read_bash_script(main)
-        # The pragma line itself is stripped but source is NOT inlined
+        assert "source lib.sh" in result
         assert "echo lib" not in result
         assert "echo main" in result
 
@@ -199,7 +199,8 @@ class TestInlineBashSourcePragmas:
         main = tmp_path / "main.sh"
         main.write_text("#!/bin/bash\n# Pragma: do-not-inline-next-line\nsource lib.sh\necho main\n")
         result = read_bash_script(main)
-        # lib content NOT inlined (pragma blocks it); the source line itself is skipped/dropped
+        assert "source lib.sh" in result
+        assert "Pragma" not in result
         assert "echo lib" not in result
         assert "echo main" in result
 
@@ -213,7 +214,27 @@ class TestInlineBashSourcePragmas:
         )
         result = read_bash_script(main)
         assert "echo lib" not in result
+        assert "source lib.sh" in result
         assert "echo after" in result
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "secret # Pragma: drop-line\n",
+            "# Pragma: drop-next-line\nsecret\n",
+            "# Pragma: start-drop\nsecret\nsecret\n# Pragma: end-drop\n",
+        ],
+    )
+    def test_drop_pragmas_leave_lines_out(self, tmp_path, body):
+        main = tmp_path / "main.sh"
+        main.write_text(f"echo before\n{body}echo after\n")
+        assert read_bash_script(main, allowed_root=tmp_path) == "echo before\necho after\n"
+
+    def test_mismatched_block_end_raises(self, tmp_path):
+        main = tmp_path / "main.sh"
+        main.write_text("# Pragma: start-drop\necho x\n# Pragma: end-do-not-inline\n")
+        with pytest.raises(PragmaError):
+            read_bash_script(main, allowed_root=tmp_path)
 
     def test_nested_start_do_not_inline_raises(self, tmp_path, monkeypatch):
         monkeypatch.setenv("BASH2YAML_SKIP_ROOT_CHECKS", "1")

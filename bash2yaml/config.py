@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import logging
 import os
-from collections.abc import Collection
 from pathlib import Path
 from typing import Any, Literal, TypeVar
 
@@ -177,16 +176,6 @@ class Config:
             return copy_dict
         return {}
 
-    def get_dict_of_list(self, key: str, section: str | None = None) -> dict[str, list[str] | Collection[str]]:
-        """Get dict mapping strings to lists from config."""
-        value, _ = self._get_value(key, section)
-        if isinstance(value, dict):
-            copy_dict: dict[str, list[str] | Collection[str]] = {}
-            for the_key, the_value in value.items():
-                copy_dict[str(the_key)] = the_value
-            return copy_dict
-        return {}
-
     # --- General Properties ---
     @property
     def input_dir(self) -> str | None:
@@ -255,6 +244,11 @@ class Config:
     def compile_watch(self) -> bool | None:
         """Enable file watching mode for compile command."""
         return self.get_bool("watch", section="compile")
+
+    @property
+    def compile_isolate(self) -> bool | None:
+        """Run executed scripts in a subshell (default). False restores 1.x inlining."""
+        return self.get_bool("isolate", section="compile")
 
     @property
     def max_artifact_size_mb(self) -> float | None:
@@ -327,38 +321,6 @@ class Config:
     def lint_timeout(self) -> float | None:
         """Timeout in seconds for lint API calls."""
         return self.get_float("timeout", section="lint")
-
-    # --- `copy2local` Command Properties ---
-    @property
-    def copy2local_repo_url(self) -> str | None:
-        """Repository URL to copy from."""
-        return self.get_str("repo_url", section="copy2local")
-
-    @property
-    def copy2local_branch(self) -> str | None:
-        """Branch to copy from in copy2local."""
-        return self.get_str("branch", section="copy2local")
-
-    @property
-    def copy2local_source_dir(self) -> str | None:
-        """Source directory within repo for copy2local."""
-        return self.get_str("source_dir", section="copy2local")
-
-    @property
-    def copy2local_copy_dir(self) -> str | None:
-        """Local destination directory for copy2local."""
-        return self.get_str("copy_dir", section="copy2local")
-
-    # --- `map-deploy` / `commit-map` Properties ---
-    @property
-    def map_folders(self) -> dict[str, list[str] | Collection[str]]:
-        """Map of source directories to target directories for deployment."""
-        return self.get_dict_of_list("map", section="map")  # type: ignore[return-value]
-
-    @property
-    def map_force(self) -> bool | None:
-        """Force overwrite in map-deploy/commit-map operations."""
-        return self.get_bool("force", section="map")
 
     # --- `autogit` Command Properties ---
     @property

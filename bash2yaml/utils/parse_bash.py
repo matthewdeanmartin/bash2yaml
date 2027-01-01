@@ -71,6 +71,19 @@ def extract_script_path(cmd_line: str) -> str | None:
     return None
 
 
+def is_sourced(cmd_line: str) -> bool:
+    """True for ``source x.sh`` and ``. x.sh``, which run in the current shell.
+
+    Examples:
+        >>> is_sourced(". ./env.sh")
+        True
+        >>> is_sourced("./build.sh")
+        False
+    """
+    tokens = split_cmd(cmd_line)
+    return tokens is not None and len(tokens) > 0 and tokens[0] in _DOT_SOURCE
+
+
 # ───────────────────────── helper predicates ────────────────────────────────
 def is_executor(tok: str) -> bool:
     """True if token is bash/sh/pwsh *without leading dash*.

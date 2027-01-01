@@ -125,10 +125,10 @@ ci-check: mypy test-ci pylint bandit update-schema
 check-ci: ci-check
 
 .PHONY: full-check
-full-check: mypy test pylint bandit update-schema check-dist
+full-check: mypy test pylint bandit update-schema check-dist check-wheel
 	@echo "✅ Full checks complete"
 
-check: mypy test pylint bandit update-schema check-dist
+check: mypy test pylint bandit update-schema check-dist check-wheel
 
 .PHONY: check-dist
 check-dist:
@@ -137,6 +137,11 @@ check-dist:
 	uv build --out-dir .build/dist-check --no-sources
 	$(VENV) python scripts/verify_distribution.py .build/dist-check
 
+
+# Installs the built wheel with no extras, then with [core]. Dev environments hide missing imports.
+.PHONY: check-wheel
+check-wheel:
+	$(BASH_RUN) ./scripts/check_wheel.sh
 
 .PHONY: publish
 publish: test

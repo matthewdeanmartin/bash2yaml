@@ -48,7 +48,7 @@ Results land in `./compiled` by default (customizable). Commit as needed.
 |--------------|------------------------------------------------------------------------------------------------|
 | `compile`    | Reads YAML, **inlines Bash** from your repo (and sourced scripts) back into `script:` entries. |
 | `decompile`      | Scans YAML and **extracts Bash** to standalone `*.sh` files, leaving cleaner YAML behind.      |
-| `copy2local` | Copies CI templates (e.g., from a centralized repo) into your repo for **local iteration**.    |
+| `verify`     | Checks that compiled output is current and unedited. Made for **build servers**; needs no extras. |
 | `init`       | Creates **starter structure** (folders, sample config) for a smoother first run.               |
 
 ---
@@ -117,29 +117,18 @@ bash2yaml decompile \
 * Finds script blocks in YAML (the exact key depends on the target — `script:` for GitLab, `run:` for GitHub
   Actions, `command:` for CircleCI, `commands:` for CodeBuild/Semaphore/Bitbucket, etc.) and writes them to
   `*.sh` files.
-* Replaces inline scripts with shell calls (e.g., `- ./scripts/jobname.sh` or `run: ./scripts/build.sh`).
+* Replaces inline scripts with shell calls (e.g., `- . ./jobname.sh`).
 * Preserves job structure; doesn’t attempt YAML merging.
 
 ---
 
-### `copy2local`
+### `verify`
 
-Bring remote/centralized CI templates into your repo for fast local cycles.
+Check committed output on a build server, without compiling.
 
 ```bash
-bash2yaml copy2local \
-  --in <TEMPLATES_IN> \
-  --out <TEMPLATES_OUT>
+bash2yaml verify --in <INPUT_DIR> --out <OUTPUT_DIR>
 ```
-
-#### Typical use
-
-* You `include:` YAML from a central repo.
-* Use `copy2local` to copy those templates (and their `src` shell folders) into `./local-ci/` in your repo.
-
-#### Notes
-
-* Copies `src/` contents (not the folder itself) to reduce path nesting.
 
 ---
 

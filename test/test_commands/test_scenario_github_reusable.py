@@ -71,10 +71,10 @@ def test_compiled_reusable_workflow_passes_validation(scenario_setup):
     uncompiled, output_root = scenario_setup
     run_compile_all(uncompiled, output_root, target=GitHubTarget())
 
-    from bash2yaml.utils.validate_pipeline_github import GitHubActionsValidator
+    from bash2yaml.utils.validate_pipeline import SchemaValidator
 
     compiled_text = (output_root / "deploy.yml").read_text(encoding="utf-8")
-    ok, errors = GitHubActionsValidator().validate_workflow(compiled_text)
+    ok, errors = SchemaValidator("github").validate(compiled_text)
     assert ok, errors
 
 

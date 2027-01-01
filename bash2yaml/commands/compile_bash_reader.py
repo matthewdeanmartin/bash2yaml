@@ -32,7 +32,7 @@ SOURCE_COMMAND_REGEX = re.compile(r"""^\s*(?:source|\.)\s+(?P<path>"[^"]+"|'[^']
 # Regex to match pragmas like '# Pragma: do-not-inline'
 # It is case-insensitive to 'Pragma' and captures the command.
 PRAGMA_REGEX = re.compile(
-    r"#\s*Pragma:\s*(?P<command>do-not-inline(?:-next-line)?|start-do-not-inline|end-do-not-inline|allow-outside-root)",
+    r"#\s*Pragma:\s*(?P<command>do-not-inline(?:-next-line)?|start-do-not-inline|end-do-not-inline|drop-line|drop-next-line|start-drop|end-drop|allow-outside-root)",
     re.IGNORECASE,
 )
 
@@ -113,10 +113,12 @@ def inline_bash_source(
     This function processes a bash script, identifies any 'source' or '.' commands,
     and replaces them with the content of the specified script. It handles
     nested sourcing, prevents infinite loops, and respects the following pragmas:
-    - `# Pragma: do-not-inline`: Prevents inlining on the current line.
-    - `# Pragma: do-not-inline-next-line`: Prevents inlining on the next line.
-    - `# Pragma: start-do-not-inline`: Starts a block where no inlining occurs.
-    - `# Pragma: end-do-not-inline`: Ends the block.
+    - `# Pragma: do-not-inline`: Keeps the `source` on this line as it is.
+    - `# Pragma: do-not-inline-next-line`: Same, for the next line.
+    - `# Pragma: start-do-not-inline` / `end-do-not-inline`: Same, for a block.
+    - `# Pragma: drop-line`: Leaves this line out of the compiled file.
+    - `# Pragma: drop-next-line`: Same, for the next line.
+    - `# Pragma: start-drop` / `end-drop`: Same, for a block.
     - `# Pragma: allow-outside-root`: Bypasses the directory traversal security check.
     - `# Pragma: must-inline`: Force an inline in an anchored "job"
 
@@ -170,8 +172,8 @@ def inline_bash_source(
     processed_files.add(main_script_path)
 
     final_content_lines: list[str] = []
-    in_do_not_inline_block = False
-    skip_next_line = False
+    open_block: str | None = None
+    next_line_pragma: str | None = None
 
     try:
         with main_script_path.open("r", encoding="utf-8") as f:
@@ -189,55 +191,39 @@ def inline_bash_source(
                 pragma_match = PRAGMA_REGEX.search(line)
                 pragma_command = pragma_match.group("command").lower() if pragma_match else None
 
-                # --- (FIX) Phase 1: State Management & Strippable Pragmas ---
-                # These pragmas are control directives and should be stripped from the output.
-                if pragma_command == "start-do-not-inline":
-                    if in_do_not_inline_block:
-                        raise PragmaError(f"Cannot nest 'start-do-not-inline' at {main_script_path}:{line_num}")
-                    in_do_not_inline_block = True
-                    continue  # Strip the pragma line itself
-
-                if pragma_command == "end-do-not-inline":
-                    if not in_do_not_inline_block:
-                        raise PragmaError(f"Found 'end-do-not-inline' without 'start' at {main_script_path}:{line_num}")
-                    in_do_not_inline_block = False
-                    continue  # Strip the pragma line itself
-
-                if pragma_command == "do-not-inline-next-line":
-                    skip_next_line = True
-                    continue  # Strip the pragma line itself
-
-                # Any line with a 'do-not-inline' pragma is now stripped.
-                if pragma_command == "do-not-inline":
+                # Block and next-line pragmas are directives, so their own line is never emitted.
+                if pragma_command in {"start-do-not-inline", "start-drop"}:
+                    if open_block:
+                        raise PragmaError(f"Cannot nest '{pragma_command}' at {main_script_path}:{line_num}")
+                    open_block = pragma_command
                     continue
 
-                # --- (FIX) Phase 2: Content Filtering ---
-                # If we are inside a do-not-inline block, strip this line of content.
-                if in_do_not_inline_block:
+                if pragma_command in {"end-do-not-inline", "end-drop"}:
+                    if open_block != pragma_command.replace("end-", "start-"):
+                        raise PragmaError(f"Found '{pragma_command}' without 'start' at {main_script_path}:{line_num}")
+                    open_block = None
                     continue
 
-                # --- Phase 3: Line-by-line Processing (for lines we intend to keep) ---
-                should_inline = source_match is not None
-                reason_to_skip = ""
-
-                if skip_next_line:
-                    reason_to_skip = "previous line had 'do-not-inline-next-line' pragma"
-                    should_inline = False
-                    skip_next_line = False  # Consume the flag
+                if pragma_command in {"do-not-inline-next-line", "drop-next-line"}:
+                    next_line_pragma = pragma_command
                     continue
-                # elif in_do_not_inline_block:
-                #     reason_to_skip = "currently in 'do-not-inline' block"
-                #     should_inline = False
-                if pragma_command == "do-not-inline":
-                    reason_to_skip = "line contains 'do-not-inline' pragma"
-                    should_inline = False
-                    # Line is kept, just not inlined. Warning for non-sourcing lines.
-                    if not source_match:
-                        logger.warning(
-                            "Pragma 'do-not-inline' on non-sourcing line at %s:%d has no effect.",
-                            main_script_path,
-                            line_num,
-                        )
+
+                previous_pragma, next_line_pragma = next_line_pragma, None
+                if pragma_command == "drop-line" or previous_pragma == "drop-next-line" or open_block == "start-drop":
+                    continue
+
+                keep_as_is = (
+                    pragma_command == "do-not-inline"
+                    or previous_pragma == "do-not-inline-next-line"
+                    or open_block == "start-do-not-inline"
+                )
+                should_inline = source_match is not None and not keep_as_is
+                if pragma_command == "do-not-inline" and not source_match:
+                    logger.warning(
+                        "Pragma 'do-not-inline' on non-sourcing line at %s:%d has no effect. To leave a line out of the compiled file, use 'drop-line'.",
+                        main_script_path,
+                        line_num,
+                    )
 
                 if pragma_command == "allow-outside-root" and not source_match:
                     logger.warning(
@@ -277,18 +263,10 @@ def inline_bash_source(
                     )
                     final_content_lines.append(inlined)
                 else:
-                    if source_match and reason_to_skip:
-                        logger.info(
-                            "Skipping inline of '%s' at %s:%d because %s.",
-                            source_match.group("path"),
-                            main_script_path,
-                            line_num,
-                            reason_to_skip,
-                        )
                     final_content_lines.append(line)
 
-        if in_do_not_inline_block:
-            raise PragmaError(f"Unclosed 'start-do-not-inline' pragma in file: {short_path(main_script_path)}")
+        if open_block:
+            raise PragmaError(f"Unclosed '{open_block}' pragma in file: {short_path(main_script_path)}")
 
     except (Bash2YamlError, FileNotFoundError, RecursionError):
         # Typed errors already carry a useful message and exit-code mapping.

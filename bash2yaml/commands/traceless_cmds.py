@@ -82,7 +82,14 @@ def _compile_state_source(
         )
 
     inlined, compiled_text = inline_gitlab_scripts(
-        raw_text, input_dir, global_vars, input_dir, target=target, emit_fences=False, allowed_root=store.sources_dir
+        raw_text,
+        input_dir,
+        global_vars,
+        input_dir,
+        target=target,
+        emit_fences=False,
+        allowed_root=store.sources_dir,
+        isolate=False,  # adopted scripts were inline to begin with
     )
     content = compiled_text if inlined > 0 else raw_text
     return remove_leading_blank_lines(content)

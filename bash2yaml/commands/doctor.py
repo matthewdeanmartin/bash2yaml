@@ -1,9 +1,6 @@
 from __future__ import annotations
 
-import contextlib
-import io
 import logging
-import re
 import shutil
 import subprocess  # nosec
 from pathlib import Path
@@ -13,11 +10,9 @@ from bash2yaml.commands.doctor_checks import (
     check_directory_overlap,
     check_for_large_scripts,
     check_lint_config_validity,
-    check_map_source_paths_exist,
     check_precommit_hook_status,
 )
 from bash2yaml.commands.input_change_detector import needs_compilation
-from bash2yaml.commands.map_commit import run_commit_map
 from bash2yaml.config import config
 from bash2yaml.utils.gitlab_components import find_component_templates
 from bash2yaml.utils.terminal_colors import Colors
@@ -100,28 +95,6 @@ def check_yaml_validity(path: Path) -> list[str]:
     return failures
 
 
-def check_map_commit_status() -> list[str]:
-    """Performs a dry-run of 'commit-map' to find uncommitted changes."""
-    if not config.map_folders:
-        return []
-
-    output_capture = io.StringIO()
-    with contextlib.redirect_stdout(output_capture):
-        run_commit_map(config.map_folders, dry_run=True, force=False)
-
-    output = output_capture.getvalue()
-    uncommitted_changes = []
-    for line in output.splitlines():
-        if "Creating:" in line or "Updating:" in line:
-            match = re.search(r"(Creating|Updating): '([^']*)'", line)
-            if match:
-                uncommitted_changes.append(
-                    f"Uncommitted change in deployed file corresponding to {short_path(Path(match.group(2)))}"
-                )
-
-    return uncommitted_changes
-
-
 def run_doctor() -> int:
     """Runs a series of health checks on the project and environment."""
     print(f"{Colors.BOLD}🩺 Running bash2yaml doctor...{Colors.ENDC}\n")
@@ -157,10 +130,6 @@ def run_doctor() -> int:
     if not check("Input and output directories do not overlap", not overlap_warnings, overlap_warnings):
         flag_issue()
 
-    map_source_errors = check_map_source_paths_exist()
-    if not check("All 'map' source directories exist", not map_source_errors, map_source_errors):
-        flag_issue()
-
     # --- Integrity and State Checks ---
     print(f"\n{Colors.BOLD}Project State & Integrity:{Colors.ENDC}")
 
@@ -176,10 +145,6 @@ def run_doctor() -> int:
 
     drift_code = run_detect_drift(output_dir)
     if not check("No manual edits (drift) detected in output folder", drift_code == 0):
-        flag_issue()
-
-    uncommitted_map_changes = check_map_commit_status()
-    if not check("No uncommitted changes in mapped directories", not uncommitted_map_changes, uncommitted_map_changes):
         flag_issue()
 
     # --- Sanity Checks ---

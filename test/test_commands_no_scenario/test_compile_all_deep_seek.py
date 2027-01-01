@@ -12,10 +12,8 @@ from bash2yaml.commands.compile_all import (
     compact_runs_to_literal,
     compile_single_file,
     get_banner,
-    has_must_inline_pragma,
     infer_cli,
     inline_gitlab_scripts,
-    process_job,
     process_script_list,
     rebuild_seq_like,
     run_compile_all,
@@ -140,7 +138,7 @@ def test_compact_runs_to_literal():
 def test_process_script_list_basic(mock_logger, tmp_path):
     # Test with simple string
     result = process_script_list("echo hello", tmp_path)
-    assert result == ["echo hello"]
+    assert result == "echo hello"
 
     # Test with list
     script_list = ["echo hello", "echo world"]
@@ -162,37 +160,6 @@ def test_process_script_list_with_script_file(mock_logger, tmp_path):
         assert isinstance(result, str)
         assert "BEGIN inline" in result
         assert "test script" in result
-
-
-def test_process_job(tmp_path):
-    with temporary_env_var("BASH2YAML_SKIP_ROOT_CHECKS", "1"):
-        job_data = {
-            "script": ["echo hello", "echo world"],
-            "before_script": ["setup.sh"],
-            "after_script": ["cleanup.sh"],
-        }
-
-        # Create mock script files
-        (tmp_path / "setup.sh").write_text("echo setting up")
-        (tmp_path / "cleanup.sh").write_text("echo cleaning up")
-
-        found = process_job(job_data, tmp_path)
-        assert found > 0
-        assert "BEGIN inline" in str(job_data["before_script"])
-        assert "BEGIN inline" in str(job_data["after_script"])
-
-
-def test_has_must_inline_pragma():
-    # Test with list containing pragma
-    assert has_must_inline_pragma(["# pragma must-inline"])
-    assert has_must_inline_pragma(["some content", "# pragma MUST-INLINE"])
-
-    # Test with string containing pragma
-    assert has_must_inline_pragma("# pragma must-inline content")
-
-    # Test without pragma
-    assert not has_must_inline_pragma(["regular content"])
-    assert not has_must_inline_pragma("regular string")
 
 
 def test_inline_gitlab_scripts_basic(tmp_path):
@@ -239,9 +206,8 @@ def test_write_yaml_and_hash(tmp_path, mock_logger):
     hash_file = tmp_path / "test.yml.hash"
     content = "test: value\n"
 
-    with patch("bash2yaml.commands.compile_all.GitLabCIValidator") as mock_validator:
-        mock_instance = mock_validator.return_value
-        mock_instance.validate_ci_config.return_value = (True, [])
+    with patch("bash2yaml.utils.validate_pipeline.SchemaValidator.validate") as validate:
+        validate.return_value = (True, [])
 
         write_yaml_and_hash(output_file, content, hash_file)
 
@@ -259,9 +225,8 @@ def test_write_yaml_and_hash_validation_failed(tmp_path):
     hash_file = tmp_path / "test.yml.hash"
     content = "invalid: yaml\n"
 
-    with patch("bash2yaml.commands.compile_all.GitLabCIValidator") as mock_validator:
-        mock_instance = mock_validator.return_value
-        mock_instance.validate_ci_config.return_value = (False, ["validation error"])
+    with patch("bash2yaml.utils.validate_pipeline.SchemaValidator.validate") as validate:
+        validate.return_value = (False, ["validation error"])
 
         with pytest.raises(ValidationFailed):
             write_yaml_and_hash(output_file, content, hash_file)
@@ -274,9 +239,8 @@ def test_write_compiled_file_new_file(tmp_path, mock_logger):
     output_file = tmp_path / "test.yml"
     content = "test: content\n"
 
-    with patch("bash2yaml.commands.compile_all.GitLabCIValidator") as mock_validator:
-        mock_instance = mock_validator.return_value
-        mock_instance.validate_ci_config.return_value = (True, [])
+    with patch("bash2yaml.utils.validate_pipeline.SchemaValidator.validate") as validate:
+        validate.return_value = (True, [])
 
         result = write_compiled_file(output_file, content, tmp_path, dry_run=False)
         assert result is True

@@ -31,9 +31,6 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from ruamel.yaml import YAML
-from ruamel.yaml.error import YAMLError
-
 logger = logging.getLogger(__name__)
 
 __all__ = [
@@ -64,7 +61,10 @@ ALLOWED_INPUT_OPTION_KEYS = {"default", "description", "type", "options", "regex
 ALLOWED_INPUT_TYPES = {"string", "number", "boolean", "array"}
 
 # Keys GitLab allows at the top of the `spec:` mapping.
-ALLOWED_SPEC_KEYS = {"inputs"}
+ALLOWED_SPEC_KEYS = {"inputs", "component"}
+
+# Fields a component may request with `spec: component: [...]` (GitLab 18.7).
+ALLOWED_COMPONENT_CONTEXT = {"name", "sha", "version", "reference"}
 
 
 @dataclass
@@ -89,6 +89,10 @@ class ComponentTemplate:
 
 def _parse_header(header_text: str) -> dict | None:
     """Parse candidate header text; return the mapping if it has a ``spec`` key."""
+    # Imported here so that script reading works without the [core] extra.
+    from ruamel.yaml import YAML
+    from ruamel.yaml.error import YAMLError
+
     yaml = YAML(typ="rt")
     try:
         data = yaml.load(io.StringIO(header_text))
@@ -151,6 +155,9 @@ def validate_spec_header(header_text: str) -> tuple[bool, list[str]]:
     ``type``, ``options``, ``regex``. Unknown keys are errors so typos fail at
     compile time instead of at include time on the GitLab server.
     """
+    from ruamel.yaml import YAML
+    from ruamel.yaml.error import YAMLError
+
     errors: list[str] = []
     yaml = YAML(typ="rt")
     try:
@@ -174,6 +181,17 @@ def validate_spec_header(header_text: str) -> tuple[bool, list[str]]:
     unknown_spec_keys = set(spec.keys()) - ALLOWED_SPEC_KEYS
     if unknown_spec_keys:
         errors.append(f"spec header: unknown keys under 'spec': {sorted(unknown_spec_keys)}")
+
+    context = spec.get("component")
+    if context is not None:
+        if not isinstance(context, list):
+            errors.append("spec header: 'spec.component' must be a list")
+        else:
+            unknown_context = {str(field) for field in context} - ALLOWED_COMPONENT_CONTEXT
+            if unknown_context:
+                errors.append(
+                    f"spec header: unknown 'spec.component' field(s) {sorted(unknown_context)}; allowed: {sorted(ALLOWED_COMPONENT_CONTEXT)}"
+                )
 
     inputs = spec.get("inputs")
     if inputs is None:

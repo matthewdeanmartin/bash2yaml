@@ -2,69 +2,10 @@
 
 from bash2yaml.commands.input_change_detector import (
     InputChangeDetector,
-    compute_content_hash,
     get_changed_files,
     mark_compilation_complete,
     needs_compilation,
-    normalize_text_content,
-    normalize_yaml_content,
 )
-
-
-class TestNormalizeTextContent:
-    def test_strips_whitespace(self):
-        result = normalize_text_content("  hello   world  \n")
-        assert result == "helloworld"
-
-    def test_same_content_same_hash(self):
-        a = normalize_text_content("echo hello")
-        b = normalize_text_content("  echo   hello  ")
-        assert a == b
-
-
-class TestNormalizeYamlContent:
-    def test_returns_string(self):
-        yaml = "key: value\n"
-        result = normalize_yaml_content(yaml)
-        assert isinstance(result, str)
-        assert len(result) > 0
-
-    def test_semantically_equivalent_yaml_normalizes_same(self):
-        yaml1 = "key: value\n"
-        yaml2 = "key:  value\n"
-        n1 = normalize_yaml_content(yaml1)
-        n2 = normalize_yaml_content(yaml2)
-        assert n1 == n2
-
-    def test_invalid_yaml_returns_original(self):
-        invalid = "not: valid: yaml: : :"
-        # Should not raise, falls back to original
-        result = normalize_yaml_content(invalid)
-        assert isinstance(result, str)
-
-
-class TestComputeContentHash:
-    def test_returns_hex_string(self, tmp_path):
-        f = tmp_path / "test.sh"
-        f.write_text("echo hello\n")
-        h = compute_content_hash(f)
-        assert isinstance(h, str)
-        assert len(h) == 64  # SHA-256 hex
-
-    def test_different_content_different_hash(self, tmp_path):
-        f1 = tmp_path / "a.sh"
-        f2 = tmp_path / "b.sh"
-        f1.write_text("echo hello\n")
-        f2.write_text("echo world\n")
-        assert compute_content_hash(f1) != compute_content_hash(f2)
-
-    def test_yaml_files_normalized(self, tmp_path):
-        f1 = tmp_path / "a.yml"
-        f2 = tmp_path / "b.yml"
-        f1.write_text("key: value\n")
-        f2.write_text("key:  value\n")
-        # Semantically same YAML should have same hash
-        assert compute_content_hash(f1) == compute_content_hash(f2)
 
 
 class TestInputChangeDetector:

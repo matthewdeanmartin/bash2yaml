@@ -118,11 +118,11 @@ class TestdecompileGitlabCI:
         data = yaml.load(out_yaml)
 
         # Script paths are relative to the YAML file now
-        assert data["job_simple_script"]["script"] == "./job_simple_script.sh"
-        assert data["job_with_before_script"]["before_script"] == "./job_with_before_script_before_script.sh"
-        assert data["job_with_before_script"]["script"] == "./job_with_before_script.sh"
-        assert data["job_with_all_scripts"]["script"] == "./job_with_all_scripts.sh"
-        # assert data[".hidden_job"]["script"] == "./.hidden_job.sh" # that is not hidden!
+        assert data["job_simple_script"]["script"] == ". ./job_simple_script.sh"
+        assert data["job_with_before_script"]["before_script"] == ". ./job_with_before_script_before_script.sh"
+        assert data["job_with_before_script"]["script"] == ". ./job_with_before_script.sh"
+        assert data["job_with_all_scripts"]["script"] == ". ./job_with_all_scripts.sh"
+        # assert data[".hidden_job"]["script"] == ". ./.hidden_job.sh" # that is not hidden!
 
         # Check that jobs without scripts or with empty scripts are untouched
         # `script:` with nothing (None), is not valid per schema. So I turned it into `- ""`

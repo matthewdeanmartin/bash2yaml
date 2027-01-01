@@ -3,18 +3,14 @@ from __future__ import annotations
 import dataclasses
 import json
 import re
-import ssl
+import time
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any, Literal
+from urllib import error, request
 from urllib.parse import quote_plus
 
-import certifi
-
-import urllib3
-from packaging.version import InvalidVersion, Version
 from ruamel.yaml import YAML
-from urllib3.util import Retry
 
 # -------------------------------
 # Types and data structures
@@ -25,7 +21,7 @@ RefType = Literal["none", "branch", "tag", "commit", "unknown"]
 
 @dataclass(frozen=True)
 class SimpleResponse:
-    """A minimal, requests.Response-like object for urllib3 responses."""
+    """A minimal, requests.Response-like object for HTTP responses."""
 
     status_code: int
     data: bytes
@@ -66,13 +62,13 @@ class IncludeAnalysis:
 
 
 # -------------------------------
-# GitLab API client (minimal, using urllib3)
+# GitLab API client (minimal, standard library HTTP)
 # -------------------------------
 
 
 class GitLabClient:
     """
-    Minimal GitLab API helper using urllib3.
+    Minimal GitLab API helper using urllib.
 
     Auth: Personal Access Token (header: PRIVATE-TOKEN) or OAuth Bearer (header: Authorization).
     """
@@ -98,40 +94,31 @@ class GitLabClient:
         if oauth_token:
             self.headers["Authorization"] = f"Bearer {oauth_token}"
 
-        # Setup urllib3 PoolManager based on the provided helper's pattern
-        _SSL_CTX = ssl.create_default_context(cafile=certifi.where())
-        _RETRIES = Retry(
-            total=max_retries,
-            backoff_factor=0.5,
-            status_forcelist=(429, 500, 502, 503, 504),
-            raise_on_status=False,
-        )
-        self.http = urllib3.PoolManager(
-            maxsize=10,
-            retries=_RETRIES,
-            ssl_context=_SSL_CTX,
-        )
+        self.max_retries = max_retries
 
     def _get(self, path: str, _ok=(200,)) -> SimpleResponse:
-        """Execute GET request with retries and connection pooling."""
+        """Execute GET request, retrying throttling, server and connection errors."""
         url = f"{self.base_url}{path}"
-        try:
-            with self.http.request(
-                "GET",
-                url,
-                headers=self.headers,
-                timeout=self.timeout,
-                preload_content=False,
-                decode_content=True,
-            ) as r:
-                # The caller will check the status code against its 'ok' tuple.
-                # We read the data inside the `with` block to release the connection.
-                data = r.read()
-                return SimpleResponse(status_code=r.status, data=data)
-        except urllib3.exceptions.MaxRetryError as e:
-            raise RuntimeError(f"GET failed for {url} too many retries") from e
-        except urllib3.exceptions.HTTPError as e:
-            raise RuntimeError(f"A network error occurred for GET {url}") from e
+        if not url.lower().startswith(("https://", "http://")):
+            raise RuntimeError(f"Refusing to fetch non-HTTP URL {url}")
+        for attempt in range(self.max_retries + 1):
+            last_try = attempt == self.max_retries
+            try:
+                req = request.Request(url)
+                for header, value in self.headers.items():
+                    # Unredirected: a redirect to another host must not receive the token.
+                    req.add_unredirected_header(header, value)
+                with request.urlopen(req, timeout=self.timeout) as r:  # nosec - scheme checked above
+                    return SimpleResponse(status_code=r.status, data=r.read())
+            except error.HTTPError as e:
+                # The caller checks the status code.
+                if last_try or e.code not in (429, 500, 502, 503, 504):
+                    return SimpleResponse(status_code=e.code, data=e.read())
+            except (error.URLError, TimeoutError, ConnectionError) as e:
+                if last_try:
+                    raise RuntimeError(f"A network error occurred for GET {url}: {e}") from e
+            time.sleep(0.5 * 2**attempt)
+        raise RuntimeError(f"GET failed for {url}")  # pragma: no cover - loop always returns or raises
 
     @staticmethod
     def _proj_id(project_path: str) -> str:
@@ -279,50 +266,37 @@ def _normalize_includes(root: dict[str, Any]) -> list[IncludeSpec]:
 # -------------------------------
 
 
+_VERSION = re.compile(r"^v?(\d+(?:\.\d+)*)(?:[-.]?([a-z][\w.-]*))?(?:\+\S*)?$", re.IGNORECASE)
+
+
+def _parse_version(name: str | None) -> tuple[tuple[int, ...], bool, tuple[tuple[int, int, str], ...]] | None:
+    """Turn a tag such as ``v1.2.3-rc.1`` into a sortable key; None if it is not a version."""
+    match = _VERSION.match(name or "")
+    if not match:
+        return None
+    numbers = [int(part) for part in match.group(1).split(".")]
+    while len(numbers) > 1 and numbers[-1] == 0:  # 1.0 == 1.0.0
+        numbers.pop()
+    suffix = (match.group(2) or "").lower()
+    # Numeric pieces compare as numbers, so rc10 sorts after rc9.
+    pieces = tuple((0, int(p), "") if p.isdigit() else (1, 0, p) for p in re.findall(r"\d+|[a-z]+", suffix))
+    return tuple(numbers), not suffix, pieces
+
+
 def _sort_tags_semver_first(tags: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """
     Return tags sorted preferring SemVer (descending), then by commit date (newest first).
     """
-    # def parse_created_at(tag: dict[str, Any]) -> float:
-    #     # GitLab tag JSON usually includes 'commit': {'created_at': "..."}; be defensive.
-    #     try:
-    #         # crude parse: "2024-08-30T12:34:56.000+00:00"
-    #         s = tag.get("commit", {}).get("created_at") or tag.get("release", {}).get("created_at")
-    #         return time.mktime(time.strptime(s[:19], "%Y-%m-%dT%H:%M:%S")) if s else 0.0
-    #     except Exception:
-    #         return 0.0
-    #
-    # def semver_key(name: str) -> Tuple[int, dict[str, Any] | None]:
-    #     # Returns (is_semver, Version or None)
-    #     try:
-    #         # Accept tags like "v1.2.3" or "1.2.3"
-    #         normalized = name[1:] if name.startswith("v") else name
-    #         return (1, Version(normalized))
-    #     except InvalidVersion:
-    #         return (0, None)
-
-    # unused?
-    # def composite_key(tag: dict[str, Any]):
-    #     name = tag.get("name", "")
-    #     is_semver, ver = semver_key(name)
-    #     # Sort: semver first and higher version first; else by created_at descending.
-    #     return (
-    #         -is_semver,
-    #         -(ver or Version("0"))._key if ver else 0,  # using Version's internal sortable key
-    #         -parse_created_at(tag),
-    #     )
-
-    # Python can't sort by Version's private key directly inside tuple cleanly; workaround:
-    # We'll sort in two passes: semver desc by Version, then date desc for non-semver.
+    # Two passes: versions descending, then everything else by date descending.
     semver_tags = []
     other_tags = []
     for t in tags:
         name = t.get("name", "")
-        try:
-            v = Version(name[1:] if name.startswith("v") else name)
-            semver_tags.append((v, t))
-        except InvalidVersion:
+        version = _parse_version(name)
+        if version is None:
             other_tags.append(t)
+        else:
+            semver_tags.append((version, t))
     semver_tags.sort(key=lambda vt: vt[0], reverse=True)
     other_tags.sort(key=lambda t: t.get("commit", {}).get("created_at", ""), reverse=True)
     return [t for _, t in semver_tags] + other_tags
@@ -456,17 +430,11 @@ def suggest_include_pins(
             # Pinned to a tag: see if there's a newer tag
             if latest_tag_name and latest_tag_name != current_ref:
                 is_newer = False
-                try:
-                    newest = (
-                        Version(latest_tag_name[1:]) if latest_tag_name.startswith("v") else Version(latest_tag_name)
-                    )
-                    current = (
-                        Version(current_ref[1:])
-                        if current_ref and current_ref.startswith("v")
-                        else Version(current_ref or "")
-                    )
+                newest = _parse_version(latest_tag_name)
+                current = _parse_version(current_ref)
+                if newest is not None and current is not None:
                     is_newer = newest > current
-                except InvalidVersion:
+                else:
                     # fall back to position in sorted list (newest first)
                     all_names = [t["name"] for t in _sort_tags_semver_first(tags)]
                     if current_ref in all_names and all_names.index(latest_tag_name) < all_names.index(current_ref):

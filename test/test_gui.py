@@ -548,6 +548,8 @@ class TestCommandMethods:
                 "compile_watch",
                 "compile_verbose",
                 "compile_force",
+                "compile_strict",
+                "compile_other_repo",
                 "compile_autogit",
                 "clean_output",
                 "clean_dry_run",
@@ -582,6 +584,8 @@ class TestCommandMethods:
         gui.vars["compile_watch"].get.return_value = False
         gui.vars["compile_verbose"].get.return_value = False
         gui.vars["compile_force"].get.return_value = False
+        gui.vars["compile_strict"].get.return_value = False
+        gui.vars["compile_other_repo"].get.return_value = False
         gui.vars["compile_autogit"].get.return_value = False
 
         gui.run_compile()

@@ -12,6 +12,17 @@ from contextlib import contextmanager
 from pathlib import Path
 
 
+def _replace(source: Path, destination: Path) -> None:
+    """os.replace, retried on Windows, where a virus scanner or reader can hold a file briefly."""
+    for delay in (0.01, 0.05, 0.1, 0.25, 0.5) if sys.platform == "win32" else ():
+        try:
+            os.replace(source, destination)
+            return
+        except PermissionError:
+            time.sleep(delay)
+    os.replace(source, destination)
+
+
 def atomic_write_text(path: Path, content: str) -> None:
     """Replace a complete UTF-8 file; failed writes leave the old file intact."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -33,7 +44,7 @@ def atomic_write_text(path: Path, content: str) -> None:
             os.fsync(stream.fileno())
         if mode is not None:
             temporary.chmod(mode)
-        os.replace(temporary, path)
+        _replace(temporary, path)
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)

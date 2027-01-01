@@ -3,57 +3,19 @@ from pathlib import Path
 import pytest
 
 import bash2yaml.commands.input_change_detector as cd
+from bash2yaml.utils.manifest import hash_source
 
 # --- Tests for Helper Functions ---
 
 
-def test_normalize_text_content():
-    """Tests normalization of text content by removing all whitespace."""
-    content = "hello \n world\t from a test"
-    expected = "helloworldfromatest"
-    assert cd.normalize_text_content(content) == expected
-
-
-def test_normalize_text_content_empty():
-    """Tests normalization of an empty string."""
-    assert cd.normalize_text_content("") == ""
-
-
-def test_compute_content_hash(tmp_path: Path):
-    """Tests that content hashing is consistent across format changes."""
-    # Test YAML files
-    yaml_file1 = tmp_path / "test1.yml"
-    yaml_file1.write_text("key: value\nlist:\n- a\n- b\n")
-
-    yaml_file2_same_data = tmp_path / "test2.yml"
-    yaml_file2_same_data.write_text("{key: value, list: [a, b]}")
-
-    yaml_file3_diff_data = tmp_path / "test3.yml"
-    yaml_file3_diff_data.write_text("key: other_value")
-
-    hash1 = cd.compute_content_hash(yaml_file1)
-    hash2 = cd.compute_content_hash(yaml_file2_same_data)
-    hash3 = cd.compute_content_hash(yaml_file3_diff_data)
-
-    assert hash1 != hash2
-    assert hash1 != hash3
-
-    # Test text files (e.g., shell scripts)
-    sh_file1 = tmp_path / "script1.sh"
-    sh_file1.write_text("echo 'hello'\n ls -l\n")
-
-    sh_file2_same_data = tmp_path / "script2.sh"
-    sh_file2_same_data.write_text("echo 'hello'    \n\nls -l")
-
-    sh_file3_diff_data = tmp_path / "script3.sh"
-    sh_file3_diff_data.write_text("echo 'goodbye'\n ls -l\n")
-
-    hash4 = cd.compute_content_hash(sh_file1)
-    hash5 = cd.compute_content_hash(sh_file2_same_data)
-    hash6 = cd.compute_content_hash(sh_file3_diff_data)
-
-    assert hash4 == hash5
-    assert hash4 != hash6
+def test_hash_ignores_line_endings_but_not_whitespace(tmp_path: Path):
+    """Indentation is meaning in Python and quoting makes spaces count in Bash."""
+    unix, windows, spaced = tmp_path / "a.sh", tmp_path / "b.sh", tmp_path / "c.sh"
+    unix.write_bytes(b"echo 'a b'\n")
+    windows.write_bytes(b"echo 'a b'\r\n")
+    spaced.write_bytes(b"echo 'a  b'\n")
+    assert hash_source(unix) == hash_source(windows)
+    assert hash_source(unix) != hash_source(spaced)
 
 
 def test_read_write_hash(tmp_path: Path):
@@ -113,9 +75,9 @@ class TestInputChangeDetector:
         detector.mark_compiled(input_dir)
         assert detector.has_file_changed(file_path) is False
 
-        # 3. Changing only formatting/whitespace should NOT be a change
+        # 3. Whitespace can be significant, so it is a change
         file_path.write_text("  initial \n content   ")
-        assert detector.has_file_changed(file_path) is False
+        assert detector.has_file_changed(file_path) is True
 
         # 4. Changing content should be a change
         file_path.write_text("new content")

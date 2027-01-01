@@ -32,7 +32,6 @@ GITLAB_RESERVED_KEYS: set[str] = {
     "nil",
     "workflow",
     "default",
-    "pages",
 }
 
 
@@ -80,15 +79,13 @@ class GitLabTarget(BaseTarget):
                 )
                 continue
 
-            if key in self.reserved_top_level_keys():
+            # `default:` is not a job, but it can hold before_script and after_script.
+            if key in self.reserved_top_level_keys() and key != "default":
                 continue
 
-            # Skip tagged/anchored nodes unless pragma:must-inline
+            # Skip tagged nodes such as !reference
             if hasattr(value, "tag") and value.tag.value:
                 continue
-            if hasattr(value, "anchor") and value.anchor.value:
-                if not self._has_must_inline_pragma(value):
-                    continue
 
             # Top-level list (anchor script template)
             if isinstance(value, list):
@@ -198,10 +195,9 @@ class GitLabTarget(BaseTarget):
 
     def validate(self, yaml_content: str) -> tuple[bool, list[str]]:
         """Validate using the existing GitLabCIValidator."""
-        from bash2yaml.utils.validate_pipeline import GitLabCIValidator
+        from bash2yaml.utils.validate_pipeline import SchemaValidator
 
-        validator = GitLabCIValidator()
-        return validator.validate_ci_config(yaml_content)
+        return SchemaValidator("gitlab").validate(yaml_content)
 
     # ------------------------------------------------------------------
     # Decompile support
@@ -236,31 +232,4 @@ class GitLabTarget(BaseTarget):
     def matches_directory(self, path: Path) -> bool:
         """GitLab CI uses a single file, not a directory convention."""
         _ = path
-        return False
-
-    # ------------------------------------------------------------------
-    # Internal helpers
-    # ------------------------------------------------------------------
-
-    @staticmethod
-    def _has_must_inline_pragma(job_data: Any) -> bool:
-        """Check if job data contains ``pragma:must-inline`` comment directive."""
-        if isinstance(job_data, list):
-            for item_id, _item in enumerate(job_data):
-                if hasattr(job_data, "ca"):
-                    comment = job_data.ca.items.get(item_id)
-                    if comment:
-                        comment_value = comment[0].value
-                        if "pragma" in comment_value.lower() and "must-inline" in comment_value.lower():
-                            return True
-            for item in job_data:
-                if isinstance(item, str) and "pragma" in item.lower() and "must-inline" in item.lower():
-                    return True
-        if isinstance(job_data, str):
-            if "pragma" in job_data.lower() and "must-inline" in job_data.lower():
-                return True
-        elif isinstance(job_data, dict):
-            for _key, value in job_data.items():
-                if "pragma" in str(value).lower() and "must-inline" in str(value).lower():
-                    return True
         return False

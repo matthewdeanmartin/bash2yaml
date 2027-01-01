@@ -1,246 +1,99 @@
+"""Validate pipeline YAML against a platform's JSON schema."""
+
 from __future__ import annotations
 
+import importlib.util
 import logging
-import sys
-import tempfile
-import time
-import urllib.error
-import urllib.request
 from dataclasses import dataclass
-from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-import jsonschema
-import ruamel.yaml
-
+from bash2yaml.errors.exceptions import MissingExtra
 from bash2yaml.utils.gitlab_components import split_component_template, validate_spec_header
-from bash2yaml.utils.json_compat import json
+from bash2yaml.utils.schemas import load_schema
 
 logger = logging.getLogger(__name__)
 
-# Import compatibility for Python 3.8+
-if sys.version_info >= (3, 9):  # noqa: UP036
-    from importlib.resources import files
-else:
-    try:
-        from importlib_resources import files
-    except ImportError:
-        files = None
-
-# Python 3.9+ cache support
-try:
-    from functools import cache as _py_cache  # pylint: disable=ungrouped-imports
-
-    cache = _py_cache
-except ImportError:
-    # Python <3.9 — emulate with unbounded LRU
-    def cache(func):
-        return lru_cache(maxsize=None)(func)
+__all__ = [
+    "GitLabCIValidator",
+    "SchemaValidator",
+    "ValidationResult",
+    "schema_validation_available",
+    "validate_gitlab_ci_yaml",
+]
 
 
-class GitLabCIValidator:
-    """Validates GitLab CI YAML files against the official schema."""
+def schema_validation_available() -> bool:
+    """True when the optional jsonschema package is installed."""
+    return importlib.util.find_spec("jsonschema") is not None
 
-    def __init__(self, cache_dir: str | None = None):
+
+class SchemaValidator:
+    """Validates one platform's YAML."""
+
+    def __init__(self, target: str, schema_dir: Path | str | None = None):
         """
-        Initialize the validator.
-
         Args:
-            cache_dir: Directory to cache the schema file. If None, uses system temp directory.
+            target: Platform name, such as ``gitlab`` or ``github``.
+            schema_dir: Where to look for schemas fetched by ``update-schemas``.
         """
-        self.schema_url = (
-            "https://gitlab.com/gitlab-org/gitlab/-/raw/master/app/assets/javascripts/editor/schema/ci.json"
-        )
-        self.cache_dir = Path(cache_dir) if cache_dir else Path(tempfile.gettempdir())
-        self.cache_file = self.cache_dir / "gitlab_ci_schema.json"
-        self.fallback_schema_path = "schemas/gitlab_ci_schema.json"  # Package resource path
-        self.yaml = ruamel.yaml.YAML(typ="rt")
+        self.target = target
+        self.schema_dir = Path(schema_dir) if schema_dir else None
+        self._schema: dict[str, Any] | None = None
 
-    def _fetch_schema_from_url(self) -> dict[str, Any] | None:
-        """
-        Fetch the schema from GitLab's repository.
-
-        Returns:
-            Schema dictionary if successful, None otherwise.
-        """
-        try:
-            with urllib.request.urlopen(self.schema_url, timeout=5) as response:  # nosec
-                schema_data = response.read().decode("utf-8")
-                return json.loads(schema_data)
-        except (urllib.error.URLError, urllib.error.HTTPError, json.JSONDecodeError, OSError) as e:
-            logger.warning(f"Failed to fetch schema from URL: {e}")
-            return None
-
-    def _load_schema_from_cache(self) -> dict[str, Any] | None:
-        """
-        Load the schema from cache file if it is 7 days old or newer.
-
-        Returns:
-            Schema dictionary if successful and fresh, None otherwise.
-        """
-        try:
-            if self.cache_file.exists():
-                mtime = self.cache_file.stat().st_mtime
-                age_seconds = time.time() - mtime
-                seven_days = 7 * 24 * 60 * 60
-                if age_seconds > seven_days:
-                    logger.debug("Cache file is older than 7 days, ignoring.")
-                    return None
-
-                with open(self.cache_file, encoding="utf-8") as f:
-                    return json.loads(f.read())
-        except (OSError, json.JSONDecodeError) as e:
-            logger.debug(f"Failed to load schema from cache: {e}")
-        return None
-
-    def _save_schema_to_cache(self, schema: dict[str, Any]) -> None:
-        """
-        Save the schema to cache file.
-
-        Args:
-            schema: Schema dictionary to cache.
-        """
-        try:
-            self.cache_dir.mkdir(parents=True, exist_ok=True)
-            with open(self.cache_file, "w", encoding="utf-8") as f:
-                f.write(json.dumps(schema).decode())
-        except OSError as e:
-            logger.warning(f"Failed to save schema to cache: {e}")
-
-    def _load_fallback_schema(self) -> dict[str, Any] | None:
-        """
-        Load the fallback schema from package resources.
-
-        Returns:
-            Schema dictionary if successful, None otherwise.
-        """
-        try:
-            package_root = (__package__ or __name__).split(".", maxsplit=1)[0]
-
-            # Try modern importlib.resources approach (Python 3.9+) or importlib_resources backport
-            if files is not None:
-                try:
-                    package_files = files(package_root)
-                    schema_file = package_files / self.fallback_schema_path
-                    if schema_file.is_file():
-                        schema_data = schema_file.read_text(encoding="utf-8")
-                        return json.loads(schema_data)
-                except (FileNotFoundError, AttributeError, TypeError):
-                    pass
-
-            module_dir = Path(__file__).resolve().parent if "__file__" in globals() else Path.cwd()
-            fallback_candidates = [
-                module_dir.parent / self.fallback_schema_path,
-                module_dir / self.fallback_schema_path,
-            ]
-            for fallback_file in fallback_candidates:
-                try:
-                    if fallback_file.is_file():
-                        with open(fallback_file, encoding="utf-8") as f:
-                            return json.loads(f.read())
-                except (OSError, FileNotFoundError):
-                    continue
-
-        except (json.JSONDecodeError, Exception) as e:
-            logger.warning(f"Failed to load Gitlab JSON schema from package resource: {e}")
-
-        return None
-
-    @cache  # noqa: B019  # pylint: disable=method-cache-max-size-none
     def get_schema(self) -> dict[str, Any]:
-        """
-        Get the GitLab CI schema, trying URL first, then cache, then fallback.
+        """Return the schema, without network access."""
+        if self._schema is None:
+            self._schema = load_schema(self.target, self.schema_dir)
+        return self._schema
 
-        Returns:
-            Schema dictionary.
-
-        Raises:
-            RuntimeError: If no schema could be loaded from any source.
-        """
-        # Check cache
-        schema = self._load_schema_from_cache()
-        if schema:
-            logger.debug("Using cached gitlab schema")
-            return schema
-
-        # Try to fetch from URL first
-        schema = self._fetch_schema_from_url()
-        if schema:
-            logger.debug("Using schema from URL")
-            self._save_schema_to_cache(schema)
-            return schema
-
-        # Fall back to package resource
-        schema = self._load_fallback_schema()
-        if schema:
-            logger.debug("Using gitlab schema from package")
-            self._save_schema_to_cache(schema)
-            return schema
-
-        raise RuntimeError("Could not load schema from URL, cache, or fallback resource")
-
-    def yaml_to_json(self, yaml_content: str) -> dict[str, Any]:
-        """
-        Convert YAML content to JSON-compatible dictionary.
-
-        Args:
-            yaml_content: YAML string content.
-
-        Returns:
-            Dictionary representation of the YAML.
+    def validate(self, yaml_content: str) -> tuple[bool, list[str]]:
+        """Return ``(is_valid, error_messages)``.
 
         Raises:
-            ruamel.yaml.YAMLError: If YAML parsing fails.
+            MissingExtra: jsonschema is not installed.
         """
-        return self.yaml.load(yaml_content)
-
-    def validate_ci_config(self, yaml_content: str) -> tuple[bool, list[str]]:
-        """
-        Validate GitLab CI YAML configuration against the schema.
-
-        Args:
-            yaml_content: YAML configuration as string.
-
-        Returns:
-            tuple of (is_valid, list_of_error_messages).
-        """
-        if "pragma" in yaml_content.lower() and "do-not-validate-schema" in yaml_content.lower():
+        lowered = yaml_content.lower()
+        if "pragma" in lowered and "do-not-validate-schema" in lowered:
             logger.debug("Skipping validation found do-not-validate-schema Pragma")
             return True, []
 
-        # Component templates: validate the spec header against the inputs
-        # shape and the body (only) against the pipeline schema. The header is
-        # not part of the pipeline schema and would fail it.
-        component = split_component_template(yaml_content)
-        spec_errors: list[str] = []
-        if component is not None:
-            _, spec_errors = validate_spec_header(component.header)
-            yaml_content = component.body
+        try:
+            import jsonschema
+            import ruamel.yaml
+        except ModuleNotFoundError as e:
+            raise MissingExtra("validate", e.name or "jsonschema") from e
+
+        errors: list[str] = []
+        if self.target == "gitlab":
+            # The `spec:` header is not part of the pipeline schema and would fail it.
+            component = split_component_template(yaml_content)
+            if component is not None:
+                _, errors = validate_spec_header(component.header)
+                errors = list(errors)
+                yaml_content = component.body
 
         try:
-            # Convert YAML to JSON-compatible dict
-            config_dict = self.yaml_to_json(yaml_content)
-
-            # Get the schema
-            schema = self.get_schema()
-
-            # Validate against schema
-            validator = jsonschema.Draft7Validator(schema)
-            errors = list(spec_errors)
-
-            for error in validator.iter_errors(config_dict):
-                error_path = " -> ".join(str(p) for p in error.absolute_path) if error.absolute_path else "root"
-                error_msg = f"Path '{error_path}': {error.message}"
-                errors.append(error_msg)
-
-            is_valid = len(errors) == 0
-            return is_valid, errors
-
+            document = ruamel.yaml.YAML(typ="rt").load(yaml_content)
+            for error in jsonschema.Draft7Validator(self.get_schema()).iter_errors(document):
+                location = " -> ".join(str(p) for p in error.absolute_path) if error.absolute_path else "root"
+                errors.append(f"Path '{location}': {error.message}")
+            return not errors, errors
         except ruamel.yaml.YAMLError as e:
-            return False, [f"YAML parsing error: {str(e)}"]
+            return False, [f"YAML parsing error: {e}"]
         except Exception as e:
-            return False, [f"Validation error: {str(e)}"]
+            return False, [f"Validation error: {e}"]
+
+
+class GitLabCIValidator(SchemaValidator):
+    """Validates GitLab CI YAML, including component templates."""
+
+    def __init__(self, schema_dir: Path | str | None = None):
+        super().__init__("gitlab", schema_dir)
+
+    def validate_ci_config(self, yaml_content: str) -> tuple[bool, list[str]]:
+        """Return ``(is_valid, error_messages)``."""
+        return self.validate(yaml_content)
 
 
 @dataclass
@@ -257,16 +110,6 @@ class ValidationResult:
             self.file_path = Path(self.file_path)
 
 
-def validate_gitlab_ci_yaml(yaml_content: str, cache_dir: str | None = None) -> tuple[bool, list[str]]:
-    """
-    Convenience function to validate GitLab CI YAML configuration.
-
-    Args:
-        yaml_content: YAML configuration as string.
-        cache_dir: Optional directory for caching schema.
-
-    Returns:
-        tuple of (is_valid, list_of_error_messages).
-    """
-    validator = GitLabCIValidator(cache_dir=cache_dir)
-    return validator.validate_ci_config(yaml_content)
+def validate_gitlab_ci_yaml(yaml_content: str, schema_dir: str | None = None) -> tuple[bool, list[str]]:
+    """Validate GitLab CI YAML, returning ``(is_valid, error_messages)``."""
+    return GitLabCIValidator(schema_dir).validate_ci_config(yaml_content)

@@ -22,19 +22,25 @@ stages:
 before_script:
 - |-
   # >>> BEGIN inline: short_task.sh
+  (
   echo 'Short task line 1'
   echo 'Short task line 2'
+  )
   # <<< END inline
+
+
 build_job:
   stage: build
   script:
   - |-
     echo "Building..."
     # >>> BEGIN inline: long_task.sh
+    (
     echo 'Line 1'
     echo 'Line 2'
     echo 'Line 3'
     echo 'Line 4 is too many'
+    )
     # <<< END inline
     echo "Build finished."
 test_job:
@@ -43,6 +49,8 @@ test_job:
   - |-
     echo "Testing..."
     # >>> BEGIN inline: short_task.sh
+    (
     echo 'Short task line 1'
     echo 'Short task line 2'
+    )
     # <<< END inline

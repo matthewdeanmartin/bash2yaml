@@ -19,7 +19,7 @@ def _read_bash_script_passthrough(path: Path, **_kwargs) -> str:
 
 
 def _always_valid_ci(*args, **kwargs):
-    # GitLabCIValidator.validate_ci_config returns (ok, problems)
+    # SchemaValidator.validate returns (ok, problems)
     return True, []
 
 
@@ -48,8 +48,7 @@ def minimal_monkeypatch(monkeypatch):
     """
     monkeypatch.setattr(mod, "read_bash_script", _read_bash_script_passthrough)
 
-    # validator lives in class GitLabCIValidator; patch its method
-    monkeypatch.setattr(mod.GitLabCIValidator, "validate_ci_config", _always_valid_ci)
+    monkeypatch.setattr("bash2yaml.utils.validate_pipeline.SchemaValidator.validate", _always_valid_ci)
 
     # diff helpers used only for logging/metrics in write paths
     monkeypatch.setattr(mod.diff_helpers, "diff_stats", _diff_stats_stub)

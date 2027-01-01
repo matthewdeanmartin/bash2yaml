@@ -7,6 +7,7 @@ import io
 import logging
 import multiprocessing
 import os
+import re
 from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import dataclass, replace
@@ -33,11 +34,12 @@ from bash2yaml.utils.atomic_io import atomic_write_text, file_lock
 from bash2yaml.utils.attribution import quiet_attribution_enabled
 from bash2yaml.utils.dotenv import parse_env_file
 from bash2yaml.utils.gitlab_components import split_component_template
-from bash2yaml.utils.parse_bash import extract_script_path
-from bash2yaml.utils.source_paths import resolve_source, source_root
+from bash2yaml.utils.manifest import check_inputs, load_manifest, write_manifest
+from bash2yaml.utils.parse_bash import extract_script_path, is_sourced
+from bash2yaml.utils.source_paths import record_sources, resolve_source, source_root
 from bash2yaml.utils.state_store import StateStore, default_state_root, find_repo_root, sha256_text
 from bash2yaml.utils.utils import remove_leading_blank_lines, short_path
-from bash2yaml.utils.validate_pipeline import GitLabCIValidator
+from bash2yaml.utils.validate_pipeline import schema_validation_available
 from bash2yaml.utils.yaml_factory import get_yaml
 from bash2yaml.utils.yaml_file_same import normalize_for_compare, yaml_is_same
 
@@ -64,6 +66,8 @@ class CompileOptions:
     force: bool = False  # overwrite even when integrity records are missing/mismatched
     state_dir: str | None = None  # --state-dir / BASH2YAML_STATE_DIR
     allowed_root: str | None = None
+    isolate: bool = True  # --no-isolate: executed scripts run in a subshell, like the process they replace
+    strict: bool = False  # --strict: a script that is mentioned but not inlined is an error
 
     @classmethod
     def traceless(cls, state_dir: str | None = None, force: bool = False) -> CompileOptions:
@@ -75,6 +79,7 @@ class CompileOptions:
             in_place=True,
             force=force,
             state_dir=state_dir,
+            isolate=False,  # adopted scripts were inline to begin with
         )
 
 
@@ -201,12 +206,59 @@ def compact_runs_to_literal(items: list[Any], *, min_lines: int = 2) -> list[Any
     return out
 
 
+_DO_NOT_INLINE = re.compile(r"#\s*pragma:\s*do-not-inline\b(?!-)", re.IGNORECASE)
+_SCRIPT_MENTION = re.compile(r"""[^\s"'`;&|()<>$={}]+\.(?:sh|bash|ps1)\b""")
+_EXPORT_LINE = re.compile(r"^export\s+\w", re.MULTILINE)
+
+
+def _first_comment(tokens: Any) -> str:
+    """Text of the end-of-line comment in a ruamel comment entry."""
+    if tokens is None:
+        return ""
+    if isinstance(tokens, (list, tuple)):
+        return next((text for text in map(_first_comment, tokens) if text), "")
+    return str(getattr(tokens, "value", "")).split("\n", maxsplit=1)[0]
+
+
+def yaml_comment(container: Any, key: Any) -> str:
+    """Return the YAML comment on the same line as ``container[key]``, if any."""
+    comments = getattr(container, "ca", None)
+    return _first_comment(comments.items.get(key)) if comments is not None else ""
+
+
+def report_not_inlined(line: str, scripts_root: Path, strict: bool) -> None:
+    """Warn, or fail when *strict*, if a line left alone mentions a script from the input directory.
+
+    The compiled file will call that script at run time, where it usually does not exist.
+    """
+    if line.lstrip().startswith("#"):
+        return
+    for mention in _SCRIPT_MENTION.findall(line):
+        try:
+            found = (scripts_root / mention.replace("\\", "/")).is_file()
+        except (OSError, ValueError):
+            continue
+        if found:
+            message = (
+                f"'{mention}' was not inlined, so the compiled file expects it to exist at run time: {line.strip()}\n"
+                "  - Only a script alone on its line, without arguments, is inlined.\n"
+                "  - If this is intended, append `# Pragma: do-not-inline` to the line."
+            )
+            if strict:
+                raise CompileError(message)
+            logger.warning(message)
+
+
 def process_script_list(
     script_list: list[TaggedScalar | str] | CommentedSeq | str,
     scripts_root: Path,
     collapse_lists: bool = True,
     emit_fences: bool = True,
     allowed_root: Path | None = None,
+    isolate: bool = True,
+    strict: bool = False,
+    shares_shell: bool = False,
+    comment: str = "",
 ) -> list[Any] | CommentedSeq | LiteralScalarString:
     """Process a script list, inlining shell files while preserving YAML features.
 
@@ -223,6 +275,11 @@ def process_script_list(
         collapse_lists (bool): Turn lists into string block. Safe if it is indeed a script.
         emit_fences (bool): Wrap inlined scripts in BEGIN/END marker comments (off in traceless mode).
         allowed_root: Directory that all resolved input paths must remain within.
+        isolate: Put executed (not sourced) shell scripts in a subshell, so that `exit`, `cd` and
+            `set` stay inside the script as they did when it ran as its own process.
+        strict: Fail instead of warning when a local script is mentioned but not inlined.
+        shares_shell: More commands run in this shell after the block, as with `before_script`.
+        comment: YAML comment next to a scalar *script_list*.
 
     Returns:
         list[Any] | CommentedSeq | LiteralScalarString: Processed script block. Returns a
@@ -237,7 +294,7 @@ def process_script_list(
     contains_anchors_or_tags = False
 
     scripts_found = []
-    for item in items:
+    for index, item in enumerate(items):
         # Non-plain strings: preserve and mark that YAML features exist
         if not isinstance(item, str):
             if isinstance(item, TaggedScalar):
@@ -246,6 +303,13 @@ def process_script_list(
                 if anchor_val:
                     contains_anchors_or_tags = True
             # Preserve any non-string node (e.g., TaggedScalar, Commented* nodes)
+            processed_items.append(item)
+            continue
+
+        # The pragma may be part of the command or a YAML comment beside it.
+        item_comment = yaml_comment(original_seq, index) if original_seq is not None else comment
+        single_line = "\n" not in item.strip()
+        if _DO_NOT_INLINE.search(item_comment) or (single_line and _DO_NOT_INLINE.search(item)):
             processed_items.append(item)
             continue
 
@@ -277,15 +341,22 @@ def process_script_list(
                 Path(rel_path).as_posix(),
                 len(bash_lines),
             )
+            if isolate and not is_sourced(item) and Path(rel_path).suffix.lower() != ".ps1":
+                if _EXPORT_LINE.search(bash_code) and (shares_shell or index < len(items) - 1):
+                    logger.warning(
+                        "'%s' exports variables, but it is executed, so later commands will not see them. Use `. %s` if they should.",
+                        script_path_str,
+                        item.strip().split()[-1],
+                    )
+                bash_lines = ["(", *bash_lines, ")"]
             if emit_fences:
-                begin_marker = f"# >>> BEGIN inline: {Path(rel_path).as_posix()}"
-                end_marker = "# <<< END inline"
-                processed_items.append(begin_marker)
+                label = Path(rel_path).as_posix()
+                bash_lines = [f"# >>> BEGIN inline: {label}", *bash_lines, "# <<< END inline"]
+            if collapse_lists:
                 processed_items.extend(bash_lines)
-                processed_items.append(end_marker)
             else:
-                # Traceless: the inlined bash appears with no attribution markers.
-                processed_items.extend(bash_lines)
+                # Each list item must be a complete command, so the script stays in one piece.
+                processed_items.append(LiteralScalarString("\n".join(bash_lines)))
 
         else:
             # Check for artifact inlining pragma
@@ -301,7 +372,14 @@ def process_script_list(
                     scripts_found.append(str(script_path_str_other))
                     processed_items.extend(interp_inline)
                 else:
+                    for line in item.splitlines():
+                        if not _DO_NOT_INLINE.search(line):
+                            report_not_inlined(line, scripts_root, strict)
                     processed_items.append(item)
+
+    if isinstance(script_list, str) and processed_items == [script_list]:
+        # Nothing to inline: keep a scalar a scalar, which keys such as GitHub's `run:` require.
+        return script_list  # type: ignore[return-value]
 
     # Decide output representation
     only_plain_strings = all(isinstance(_, str) for _ in processed_items)
@@ -327,51 +405,48 @@ def process_script_list(
     return rebuild_seq_like(compact_items, was_commented_seq, original_seq)
 
 
-def process_job(
-    job_data: dict,
-    scripts_root: Path,
-    target: BaseTarget | None = None,
-    emit_fences: bool = True,
-    allowed_root: Path | None = None,
-) -> int:
-    """Processes a single job definition to inline scripts."""
-    if target is not None:
-        script_keys = target.script_keys()
+def is_tagged(node: Any) -> bool:
+    """True for nodes such as ``!reference [.job, script]``, which only the CI server can resolve."""
+    return bool(getattr(getattr(node, "tag", None), "value", None))
+
+
+def replace_script(parent: Any, key: Any, result: Any) -> None:
+    """Store a processed script block, keeping YAML anchors and their aliases connected."""
+    current = parent[key]
+    if isinstance(current, CommentedSeq) and isinstance(result, CommentedSeq):
+        # Every `*alias` refers to this same list object, so change it rather than replace it.
+        comments = dict(current.ca.items)
+        while current:
+            current.pop()
+        for item in result:
+            current.append(item)
+        current.ca.items.update(comments)
     else:
-        script_keys = ["script", "before_script", "after_script", "pre_get_sources_script"]
-    found = 0
-    for script_key in script_keys:
-        if script_key in job_data:
-            result = process_script_list(
-                job_data[script_key], scripts_root, emit_fences=emit_fences, allowed_root=allowed_root
-            )
-            if result != job_data[script_key]:
-                job_data[script_key] = result
-                found += 1
-    return found
+        parent[key] = result
 
 
-def has_must_inline_pragma(job_data: dict | str) -> bool:
-    """Check if job data contains pragma:must-inline comment directive."""
-    if isinstance(job_data, list):
-        for item_id, _item in enumerate(job_data):
-            if hasattr(job_data, "ca"):
-                comment = job_data.ca.items.get(item_id)
-                if comment:
-                    comment_value = comment[0].value
-                    if "pragma" in comment_value.lower() and "must-inline" in comment_value.lower():
-                        return True
-        for item in job_data:
-            if "pragma" in item.lower() and "must-inline" in item.lower():
-                return True
-    if isinstance(job_data, str):
-        if "pragma" in job_data.lower() and "must-inline" in job_data.lower():
-            return True
-    elif isinstance(job_data, dict):
-        for _key, value in job_data.items():
-            if "pragma" in str(value).lower() and "must-inline" in str(value).lower():
-                return True
-    return False
+def report_leftovers(
+    node: Any, script_keys: set[str], scripts_root: Path, strict: bool, in_script: bool = False
+) -> None:
+    """Report script references that no target rule reached, for example in an unusual nesting."""
+    if is_tagged(node):
+        return
+    entries: list[tuple[Any, Any]] = []
+    if isinstance(node, dict):
+        entries = list(node.items())
+    elif isinstance(node, list):
+        entries = list(enumerate(node))
+    for key, value in entries:
+        scripted = in_script if isinstance(node, list) else key in script_keys
+        if not isinstance(value, str):
+            report_leftovers(value, script_keys, scripts_root, strict, scripted)
+        elif (
+            scripted
+            and "\n" not in value
+            and extract_script_path(value)
+            and not _DO_NOT_INLINE.search(value + yaml_comment(node, key))
+        ):
+            report_not_inlined(value, scripts_root, strict)
 
 
 def inline_gitlab_scripts(
@@ -382,14 +457,16 @@ def inline_gitlab_scripts(
     target: BaseTarget | None = None,
     emit_fences: bool = True,
     allowed_root: Path | None = None,
+    isolate: bool = True,
+    strict: bool = False,
 ) -> tuple[int, str]:
     """
     Loads a CI YAML file, inlines scripts, merges global and job-specific variables,
     reorders top-level keys, and returns the result as a string.
 
-    When *target* is provided the adapter drives structure discovery; otherwise
-    the legacy GitLab-specific hard-coded logic is used (kept for backward compat).
+    The *target* adapter drives structure discovery. The default is GitLab.
     """
+    target = target or get_target("gitlab")
     allowed_root = allowed_root or source_root(scripts_root)
     inlined_count = 0
     yaml = get_yaml()
@@ -406,8 +483,8 @@ def inline_gitlab_scripts(
     data = yaml.load(io.StringIO(gitlab_ci_yaml))
 
     if global_vars:
-        # Use the target's variables key name if available (e.g. "env" for GitHub, "variables" for GitLab)
-        vars_key = target.variables_key_name() if target is not None else "variables"
+        # The target's variables key, e.g. "env" for GitHub, "variables" for GitLab
+        vars_key = target.variables_key_name()
         logger.debug("Merging global variables into the YAML configuration (key=%s).", vars_key)
         existing_vars = data.get(vars_key, CommentedMap())
 
@@ -420,119 +497,53 @@ def inline_gitlab_scripts(
 
         data[vars_key] = merged_vars
 
-    if target is not None:
-        # --- Target-driven path ---
-        vars_key = target.variables_key_name()
+    vars_key = target.variables_key_name()
 
-        # Use the target adapter to discover all scriptable sections
-        sections = target.script_key_paths(data)
-        for section in sections:
-            is_top_level_list = isinstance(section.lines, list) and section.parent is data
-            collapse = not is_top_level_list
-            result = process_script_list(
-                section.lines, scripts_root, collapse_lists=collapse, emit_fences=emit_fences, allowed_root=allowed_root
-            )
-            if result != section.lines:
-                section.parent[section.script_key] = result
+    # Use the target adapter to discover all scriptable sections
+    sections = target.script_key_paths(data)
+    processed_lists: set[int] = set()
+    for section in sections:
+        if is_tagged(section.lines) or id(section.lines) in processed_lists:
+            continue
+        if isinstance(section.lines, list):
+            # A list reached through two aliases is one object and is changed in place.
+            processed_lists.add(id(section.lines))
+        is_top_level_list = isinstance(section.lines, list) and section.parent is data
+        collapse = not is_top_level_list
+        result = process_script_list(
+            section.lines,
+            scripts_root,
+            collapse_lists=collapse,
+            emit_fences=emit_fences,
+            allowed_root=allowed_root,
+            isolate=isolate,
+            strict=strict,
+            shares_shell=is_top_level_list or section.script_key in {"before_script", "before-script"},
+            comment=yaml_comment(section.parent, section.script_key),
+        )
+        if result != section.lines:
+            replace_script(section.parent, section.script_key, result)
+            inlined_count += 1
+
+    # Merge job-specific variables using target-aware job iteration
+    for job_name, job_data in target.job_entries(data):
+        safe_job_name = job_name.replace(":", "_")
+        job_vars_filename = f"{safe_job_name}_variables.sh"
+        job_vars_path = input_dir / job_vars_filename
+
+        if job_vars_path.is_file():
+            logger.debug(f"Found and loading job-specific variables for '{job_name}' from {job_vars_path}")
+            content = resolve_source(input_dir, job_vars_filename, allowed_root).read_text(encoding="utf-8")
+            job_specific_vars = parse_env_file(content)
+
+            if job_specific_vars:
+                existing_job_vars = job_data.get(vars_key, CommentedMap())
+                merged_job_vars = CommentedMap(job_specific_vars.items())
+                merged_job_vars.update(existing_job_vars)
+                job_data[vars_key] = merged_job_vars
                 inlined_count += 1
 
-        # Merge job-specific variables using target-aware job iteration
-        for job_name, job_data in target.job_entries(data):
-            safe_job_name = job_name.replace(":", "_")
-            job_vars_filename = f"{safe_job_name}_variables.sh"
-            job_vars_path = input_dir / job_vars_filename
-
-            if job_vars_path.is_file():
-                logger.debug(f"Found and loading job-specific variables for '{job_name}' from {job_vars_path}")
-                content = resolve_source(input_dir, job_vars_filename, allowed_root).read_text(encoding="utf-8")
-                job_specific_vars = parse_env_file(content)
-
-                if job_specific_vars:
-                    existing_job_vars = job_data.get(vars_key, CommentedMap())
-                    merged_job_vars = CommentedMap(job_specific_vars.items())
-                    merged_job_vars.update(existing_job_vars)
-                    job_data[vars_key] = merged_job_vars
-                    inlined_count += 1
-    else:
-        # --- Legacy hard-coded GitLab path (backward compat) ---
-        for name in ["after_script", "before_script"]:
-            if name in data:
-                logger.warning(f"Processing top-level '{name}' section, even though gitlab has deprecated them.")
-                result = process_script_list(
-                    data[name], scripts_root, emit_fences=emit_fences, allowed_root=allowed_root
-                )
-                if result != data[name]:
-                    data[name] = result
-
-        for job_name, job_data in data.items():
-            if job_name in [
-                "stages",
-                "variables",
-                "include",
-                "rules",
-                "image",
-                "services",
-                "cache",
-                "true",
-                "false",
-                "nil",
-            ]:
-                continue
-            if hasattr(job_data, "tag") and job_data.tag.value:
-                continue
-            if hasattr(job_data, "anchor") and job_data.anchor.value:
-                if not has_must_inline_pragma(job_data):
-                    continue
-
-            if isinstance(job_data, list):
-                logger.debug(f"Processing top-level list key '{job_name}', potentially a script anchor.")
-                result = process_script_list(
-                    job_data, scripts_root, collapse_lists=False, emit_fences=emit_fences, allowed_root=allowed_root
-                )
-                if result != job_data:
-                    data[job_name] = result
-                    inlined_count += 1
-            elif isinstance(job_data, dict):
-                safe_job_name = job_name.replace(":", "_")
-                job_vars_filename = f"{safe_job_name}_variables.sh"
-                job_vars_path = input_dir / job_vars_filename
-
-                if job_vars_path.is_file():
-                    logger.debug(f"Found and loading job-specific variables for '{job_name}' from {job_vars_path}")
-                    content = resolve_source(input_dir, job_vars_filename, allowed_root).read_text(encoding="utf-8")
-                    job_specific_vars = parse_env_file(content)
-
-                    if job_specific_vars:
-                        existing_job_vars = job_data.get("variables", CommentedMap())
-                        merged_job_vars = CommentedMap(job_specific_vars.items())
-                        merged_job_vars.update(existing_job_vars)
-                        job_data["variables"] = merged_job_vars
-                        inlined_count += 1
-
-                if (
-                    "script" in job_data
-                    or "before_script" in job_data
-                    or "after_script" in job_data
-                    or "pre_get_sources_script" in job_data
-                ):
-                    logger.debug(f"Processing job: {job_name}")
-                    inlined_count += process_job(
-                        job_data, scripts_root, emit_fences=emit_fences, allowed_root=allowed_root
-                    )
-                if "hooks" in job_data:
-                    if isinstance(job_data["hooks"], dict) and "pre_get_sources_script" in job_data["hooks"]:
-                        logger.debug(f"Processing pre_get_sources_script: {job_name}")
-                        inlined_count += process_job(
-                            job_data["hooks"], scripts_root, emit_fences=emit_fences, allowed_root=allowed_root
-                        )
-                if "run" in job_data:
-                    if isinstance(job_data["run"], list):
-                        for item in job_data["run"]:
-                            if isinstance(item, dict) and "script" in item:
-                                logger.debug(f"Processing run/script: {job_name}")
-                                inlined_count += process_job(
-                                    item, scripts_root, emit_fences=emit_fences, allowed_root=allowed_root
-                                )
+    report_leftovers(data, set(target.script_keys()), scripts_root, strict)
 
     out_stream = io.StringIO()
     yaml.dump(data, out_stream)
@@ -543,11 +554,10 @@ def inline_gitlab_scripts(
 
 
 def _validate_output(new_content: str, target: BaseTarget | None) -> None:
-    if target is not None:
-        ok, problems = target.validate(new_content)
-    else:
-        validator = GitLabCIValidator()
-        ok, problems = validator.validate_ci_config(new_content)
+    if not schema_validation_available():
+        logger.info("Output not checked against a schema. For that, pip install 'bash2yaml[validate]'.")
+        return
+    ok, problems = (target or get_target("gitlab")).validate(new_content)
     if not ok:
         raise ValidationFailed(problems)
 
@@ -854,7 +864,15 @@ def compile_single_file(
     root = Path(opts.allowed_root) if opts.allowed_root else source_root(scripts_path)
     raw_text = resolve_source(input_dir, source_path.resolve(), root).read_text(encoding="utf-8")
     inlined_for_file, compiled_text = inline_gitlab_scripts(
-        raw_text, scripts_path, variables, input_dir, target=target, emit_fences=opts.emit_fences, allowed_root=root
+        raw_text,
+        scripts_path,
+        variables,
+        input_dir,
+        target=target,
+        emit_fences=opts.emit_fences,
+        allowed_root=root,
+        isolate=opts.isolate,
+        strict=opts.strict,
     )
     if inlined_for_file > 0:
         final_content = (get_banner(inferred_cli_command) + compiled_text) if opts.emit_header else compiled_text
@@ -862,6 +880,23 @@ def compile_single_file(
         final_content = raw_text
     written = write_compiled_file(output_file, final_content, output_base, dry_run, target=target, options=options)
     return inlined_for_file, int(written)
+
+
+def _compile_and_record(*args: Any) -> tuple[int, int, set[Path]]:
+    """Run compile_single_file and also return the source files that it read."""
+    output_file: Path = args[1]
+    with record_sources() as sources:
+        inlined, written = compile_single_file(*args)
+    sources.discard(output_file.resolve())
+    return inlined, written, {path for path in sources if ".bash2yaml" not in path.parts}
+
+
+def _output_is_current(input_dir: Path, output_path: Path) -> bool:
+    """True when this output directory was compiled from exactly these inputs and is complete."""
+    manifest = load_manifest(output_path)
+    if manifest is None or check_inputs(input_dir, manifest):
+        return False
+    return all((output_path / name).is_file() for name in manifest["outputs"])
 
 
 def _initialize_compile_worker(file_config: dict[str, Any], env_config: dict[str, str]) -> None:
@@ -908,7 +943,7 @@ def _run_compile_all(
         dry_run (bool): If True, simulate the process without writing any files.
         parallelism (int | None): Maximum number of processes to use for parallel compilation.
         force (bool): If True, compile even if it appears to not be needed because nothing changed.
-        target (BaseTarget | None): CI/CD platform target adapter. If None, uses legacy GitLab logic.
+        target (BaseTarget | None): CI/CD platform target adapter. If None, GitLab.
         options (CompileOptions | None): Output-shaping flags (headers, fences, hashes, state dir).
         stats (dict | None): If provided, populated with run statistics (for --json output).
 
@@ -920,13 +955,13 @@ def _run_compile_all(
     options = opts
     # Check if compilation is needed (unless forced)
     if not force:
-        if not needs_compilation(input_dir):
+        if not needs_compilation(input_dir) and _output_is_current(input_dir, output_path):
             logger.info("No input changes detected since last compilation. Skipping compilation.")
             logger.info("Use --force to compile anyway, or modify input files to trigger compilation.")
             if stats is not None:
                 stats.update({"inlined_sections": 0, "files_written": 0, "skipped": True})
             return 0
-        logger.info("Input changes detected, proceeding with compilation...")
+        logger.info("Input or output changes detected, proceeding with compilation...")
 
     inferred_cli_command = infer_cli(input_dir, output_path, dry_run, parallelism)
     if opts.write_hashes and not opts.in_place:
@@ -938,10 +973,14 @@ def _run_compile_all(
             print("Stray files in output folder, halting")
             for stray in strays:
                 print(f"  {stray}")
-            raise CompileError()
+            raise CompileError(
+                f"{short_path(output_path)} holds files that bash2yaml did not write. "
+                "To compile into an existing repository, use --in-place --no-hash."
+            )
 
     total_inlined_count = 0
     written_files_count = 0
+    sources_read: set[Path] = set()
 
     if not dry_run:
         atomic_write_text(input_dir / ".bash2yaml" / "compilation.pending", "incomplete\n")
@@ -995,12 +1034,13 @@ def _run_compile_all(
             initializer=_initialize_compile_worker,
             initargs=(deepcopy(config.file_config), dict(config.env_config)),
         ) as pool:
-            results = pool.starmap(compile_single_file, args_list)
-        total_inlined_count += sum(inlined for inlined, _ in results)
-        written_files_count += sum(written for _, written in results)
+            results = pool.starmap(_compile_and_record, args_list)
+        total_inlined_count += sum(inlined for inlined, _, _ in results)
+        written_files_count += sum(written for _, written, _ in results)
+        sources_read.update(*(sources for _, _, sources in results))
     else:
         for src, out, variables in files_to_process:
-            inlined_for_file, wrote = compile_single_file(
+            inlined_for_file, wrote, sources = _compile_and_record(
                 src,
                 out,
                 input_dir,
@@ -1009,14 +1049,17 @@ def _run_compile_all(
                 dry_run,
                 inferred_cli_command,
                 output_path,
-                target=target,
-                options=options,
+                target,
+                options,
             )
+            sources_read.update(sources)
             total_inlined_count += inlined_for_file
             written_files_count += wrote
 
     # After successful compilation, mark as complete
     if not dry_run:
+        if opts.write_hashes:
+            write_manifest(input_dir, output_path, [out for _, out, _ in files_to_process], sources_read)
         mark_compilation_complete(input_dir)
         (input_dir / ".bash2yaml" / "compilation.pending").unlink(missing_ok=True)
 

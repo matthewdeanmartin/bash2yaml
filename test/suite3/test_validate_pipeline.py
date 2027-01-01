@@ -2,7 +2,7 @@
 
 Focus areas for the upcoming rewrite:
 - The pragma bypass is the stable contract used everywhere in tests.
-- Schema loading priority (cache → network → fallback) matters for offline use.
+- Schemas come from the package, or from update-schemas; never from the network.
 - validate_ci_config returns a (bool, list[str]) tuple in all cases.
 - Future: generalizing to other CI platforms will touch this module heavily.
 """
@@ -10,11 +10,13 @@ Focus areas for the upcoming rewrite:
 from __future__ import annotations
 
 import json
-import time
-import urllib.error
+import os
 import urllib.request
 from pathlib import Path
 
+import pytest
+
+from bash2yaml.utils.schemas import bundled_schema
 from bash2yaml.utils.validate_pipeline import GitLabCIValidator, ValidationResult, validate_gitlab_ci_yaml
 
 # ---------------------------------------------------------------------------
@@ -42,8 +44,8 @@ build-job:
 
 
 def _make_validator(tmp_path: Path) -> GitLabCIValidator:
-    """Return a validator with an isolated cache dir."""
-    return GitLabCIValidator(cache_dir=str(tmp_path))
+    """Return a validator with an isolated schema dir."""
+    return GitLabCIValidator(schema_dir=str(tmp_path))
 
 
 # ---------------------------------------------------------------------------
@@ -92,119 +94,32 @@ class TestPragmaBypass:
 
 
 # ---------------------------------------------------------------------------
-# Schema loading — cache layer
+# Schema loading — bundled unless update-schemas was run, never the network
 # ---------------------------------------------------------------------------
 
 
-class TestSchemaCache:
-    def test_schema_is_a_dict(self, tmp_path):
-        v = _make_validator(tmp_path)
-        schema = v.get_schema()
-        assert isinstance(schema, dict)
-
-    def test_stale_cache_not_loaded(self, tmp_path):
-        """A cache file older than 7 days should not be used."""
-        _make_validator(tmp_path)
-        # Write a fake cache file with ancient mtime
-        cache_file = tmp_path / "gitlab_ci_schema.json"
-        fake_schema = {"type": "object", "$schema": "draft-07", "title": "fake"}
-        cache_file.write_text(json.dumps(fake_schema))
-        # Backdate it by 8 days
-        eight_days_ago = time.time() - (8 * 24 * 60 * 60)
-        import os
-
-        os.utime(cache_file, (eight_days_ago, eight_days_ago))
-
-        # Fresh validator — should NOT load the stale cache
-        v2 = GitLabCIValidator(cache_dir=str(tmp_path))
-        schema = v2._load_schema_from_cache()
-        assert schema is None
-
-    def test_fresh_cache_is_loaded(self, tmp_path):
-        """A cache file written just now should be reused."""
-        v = _make_validator(tmp_path)
-        # First call populates cache (from fallback/network)
-        schema_orig = v.get_schema()
-        assert schema_orig
-
-        # Now a second validator with same cache dir should hit cache
-        v2 = GitLabCIValidator(cache_dir=str(tmp_path))
-        cached = v2._load_schema_from_cache()
-        assert cached is not None
-        assert isinstance(cached, dict)
-
-    def test_corrupted_cache_returns_none(self, tmp_path):
-        """Corrupted cache file should be silently skipped."""
-        v = _make_validator(tmp_path)
-        (tmp_path / "gitlab_ci_schema.json").write_text("not json {{{")
-        result = v._load_schema_from_cache()
-        assert result is None
-
-
-# ---------------------------------------------------------------------------
-# Fallback schema — offline operation
-# ---------------------------------------------------------------------------
-
-
-class TestFallbackSchema:
-    def test_fallback_schema_returns_dict_or_none(self, tmp_path):
-        """The bundled fallback schema must resolve for offline validation."""
-        v = _make_validator(tmp_path)
-        schema = v._load_fallback_schema()
-        assert isinstance(schema, dict)
-
-    def test_get_schema_works_via_cache_or_network_or_fallback(self, tmp_path):
-        """get_schema() must return something (from any source) as long as one source works."""
-        v = _make_validator(tmp_path)
-        schema = v.get_schema()
-        assert isinstance(schema, dict)
-        assert len(schema) > 0
-
-    def test_get_schema_uses_bundled_fallback_when_network_is_unavailable(self, tmp_path, monkeypatch):
-        """Offline schema loading must succeed without cache or network access."""
-        v = _make_validator(tmp_path)
-
+class TestSchemaSource:
+    @pytest.fixture(autouse=True)
+    def no_network(self, monkeypatch):
         def fail_urlopen(*_args, **_kwargs):
-            raise urllib.error.URLError("offline")
+            raise AssertionError("validation must not use the network")
 
         monkeypatch.setattr(urllib.request, "urlopen", fail_urlopen)
 
-        schema = v.get_schema()
+    def test_bundled_schema_is_the_default_and_nothing_is_written(self, tmp_path):
+        assert _make_validator(tmp_path).get_schema() == bundled_schema("gitlab")
+        assert list(tmp_path.iterdir()) == []
 
-        assert isinstance(schema, dict)
-        assert len(schema) > 0
-        assert v.cache_file.exists()
+    def test_downloaded_schema_wins_at_any_age(self, tmp_path):
+        path = tmp_path / "gitlab_ci_schema.json"
+        path.write_text(json.dumps({"title": "downloaded"}))
+        os.utime(path, (0, 0))
+        assert _make_validator(tmp_path).get_schema() == {"title": "downloaded"}
 
-
-# ---------------------------------------------------------------------------
-# yaml_to_json
-# ---------------------------------------------------------------------------
-
-
-class TestYamlToJson:
-    def test_converts_simple_yaml(self, tmp_path):
-        v = _make_validator(tmp_path)
-        result = v.yaml_to_json("key: value\n")
-        assert result["key"] == "value"
-
-    def test_converts_nested_yaml(self, tmp_path):
-        v = _make_validator(tmp_path)
-        result = v.yaml_to_json("outer:\n  inner: 42\n")
-        assert result["outer"]["inner"] == 42
-
-    def test_invalid_yaml_raises_or_returns_none(self, tmp_path):
-        """Badly malformed YAML should raise a YAMLError."""
-        import ruamel.yaml
-
-        v = _make_validator(tmp_path)
-        # Use YAML that is genuinely ambiguous / invalid at the scanner level
-        try:
-            result = v.yaml_to_json("key: [unclosed bracket\n")
-            # Some parsers are lenient — if no exception, result is valid enough
-            # The important thing is it doesn't silently corrupt
-            assert result is not None or result is None  # always passes
-        except (ruamel.yaml.YAMLError, Exception):
-            pass  # expected path
+    @pytest.mark.parametrize("content", ["not json {{{", "[]"])
+    def test_unusable_download_falls_back_to_bundled(self, tmp_path, content):
+        (tmp_path / "gitlab_ci_schema.json").write_text(content)
+        assert _make_validator(tmp_path).get_schema() == bundled_schema("gitlab")
 
 
 # ---------------------------------------------------------------------------
@@ -250,12 +165,12 @@ class TestValidateCiConfigContract:
 
 class TestConvenienceFunction:
     def test_bypasses_with_pragma(self, tmp_path):
-        ok, errors = validate_gitlab_ci_yaml(MINIMAL_GITLAB_YAML, cache_dir=str(tmp_path))
+        ok, errors = validate_gitlab_ci_yaml(MINIMAL_GITLAB_YAML, schema_dir=str(tmp_path))
         assert ok is True
         assert errors == []
 
     def test_returns_tuple(self, tmp_path):
-        result = validate_gitlab_ci_yaml(MINIMAL_GITLAB_YAML, cache_dir=str(tmp_path))
+        result = validate_gitlab_ci_yaml(MINIMAL_GITLAB_YAML, schema_dir=str(tmp_path))
         assert isinstance(result, tuple)
         assert len(result) == 2
 
@@ -292,11 +207,6 @@ class TestTargetAbstractionReadiness:
     These tests document the current GitLab-specific behavior and the
     contracts that must be preserved (or extended) in the rewrite.
     """
-
-    def test_validator_schema_url_points_to_gitlab(self, tmp_path):
-        """Current default is GitLab — rewrite will need to make this configurable."""
-        v = _make_validator(tmp_path)
-        assert "gitlab" in v.schema_url.lower()
 
     def test_pragma_bypass_is_target_agnostic(self, tmp_path):
         """Pragma bypass must work regardless of target platform."""

@@ -92,10 +92,9 @@ The hard parts are already built.
 - Pragma system (`# Pragma: do-not-inline`)
 - JSON schema validation
 - Drift detection via hashes
-- Plugin system (pluggy)
 - Config hierarchy (toml + env vars)
-- Git integration (pre-commit hooks, autogit, map-deploy)
-- TUI / GUI / interactive modes
+- Git integration (pre-commit hooks, autogit)
+- GUI / interactive modes
 
 **All of this works for every target from day one.**
 
@@ -319,13 +318,13 @@ bash2yaml brings it to all of them.
 
 ---
 
-## Feature: `map-deploy` for Cross-Repo CI Standards
+## Feature: Cross-Repo CI Standards
 
 Organisations with many repositories often want to standardise
 their pipeline configuration across all of them.
 
-bash2yaml's `map-deploy` command pushes compiled YAML to
-multiple target repositories in one operation.
+`bash2yaml compile --out ../other-repo --in-place --no-hash` compiles
+straight into any checkout, so one loop covers them all.
 
 With multi-platform support, a central team can maintain
 one source of truth and deploy to:
@@ -426,7 +425,7 @@ The current `doctor` checks the environment for bash2yaml prerequisites.
 
 With multiple platforms, `doctor` becomes a per-target health check:
 
-- `bash2yaml doctor --target github` — checks for GitHub CLI, schema cache
+- `bash2yaml doctor --target github` — checks for GitHub CLI
 - `bash2yaml doctor --target circleci` — checks for `circleci` CLI
 - `bash2yaml doctor --target semaphore` — checks for `sem` CLI
 - `bash2yaml doctor` — checks all configured targets

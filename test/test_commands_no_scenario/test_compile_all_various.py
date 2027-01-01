@@ -67,7 +67,7 @@ def test_process_script_list_already_literal():
     """Tests that a pre-existing LiteralScalarString is passed through."""
     literal = LiteralScalarString("some existing script")
     result = compile_all.process_script_list(literal, Path(".."))
-    assert result == [literal]
+    assert result == literal
 
 
 # --- Fixtures ---

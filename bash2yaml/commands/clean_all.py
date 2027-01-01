@@ -12,6 +12,7 @@ from bash2yaml.commands.hash_path_helpers import (
     get_source_file_from_hash,
     iter_hash_files_in_directory,
 )
+from bash2yaml.utils.manifest import manifest_path
 from bash2yaml.utils.utils import short_path
 
 logger = logging.getLogger(__name__)
@@ -83,7 +84,7 @@ def list_stray_files(root: Path) -> list[Path]:
     # Then, check all output files
     hash_dir = root / ".bash2yaml"
     for path in root.rglob("*"):
-        if path.is_dir():
+        if path.is_dir() or ".git" in path.relative_to(root).parts:
             continue
 
         # A killed writer can leave its unpublished temporary file behind.
@@ -217,6 +218,10 @@ def clean_targets(root: Path, *, dry_run: bool = False) -> CleanReport:
                 logger.error("Failed to delete %s / %s: %s", short_path(base_file), short_path(hash_file), e)
                 continue
         deleted += 1
+
+    if not dry_run and not skipped_changed and not skipped_invalid and not iter_hash_files_in_directory(root):
+        # No output is left for the manifest to describe.
+        manifest_path(root).unlink(missing_ok=True)
 
     logger.info(
         "Clean summary: %d pair(s) deleted, %d changed file(s) skipped, %d invalid hash(es) skipped",

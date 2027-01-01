@@ -112,34 +112,24 @@ def matches_directory(self, path: Path) -> bool:
 
 ______________________________________________________________________
 
-## Task 3: Create the Validator
+## Task 3: Add the Schema
 
-Create `bash2yaml/utils/validate_pipeline_<platform>.py`. Follow the pattern established by the existing validators:
-
-```python
-class MyPlatformValidator:
-    def validate_workflow(self, yaml_content: str) -> tuple[bool, list[str]]:
-        # 1. Check for pragma: do-not-validate-schema
-        # 2. Parse YAML
-        # 3. Validate against JSON schema
-        # 4. Return (is_valid, errors)
-```
-
-Schema fetching follows the pattern: **cache → URL → bundled fallback**.
-
-- Cache directory: `~/.cache/bash2yaml/schemas/` (7-day expiry)
-- URL: from your target's `schema_url()`
-- Fallback: a minimal schema bundled at `bash2yaml/schemas/<platform>_schema.json`
+Save the platform's JSON schema as `bash2yaml/schemas/<platform>_schema.json`, and add it to `SCHEMAS` in
+`bash2yaml/utils/schemas.py` with its upstream URL. The bundled file is what users validate against, so it should be
+the real schema. The URL is only used by `bash2yaml update-schemas`.
 
 ______________________________________________________________________
 
-## Task 4: Create a Fallback Schema
+## Task 4: Validate
 
-Add a minimal JSON schema at `bash2yaml/schemas/<platform>_schema.json`. This is used when the remote schema can't be
-fetched. It doesn't need to be exhaustive — just enough to catch obvious structural errors (missing required keys,
-wrong types).
+Have your target's `validate()` use the shared validator:
 
-Look at `bash2yaml/schemas/github_workflow_schema.json` for a good example of a minimal fallback.
+```python
+def validate(self, yaml_content: str) -> tuple[bool, list[str]]:
+    from bash2yaml.utils.validate_pipeline import SchemaValidator
+
+    return SchemaValidator("myplatform").validate(yaml_content)
+```
 
 ______________________________________________________________________
 
@@ -257,8 +247,7 @@ ______________________________________________________________________
 
 - [ ] Research platform YAML structure
 - [ ] Create `bash2yaml/targets/<platform>.py` with target class
-- [ ] Create `bash2yaml/utils/validate_pipeline_<platform>.py`
-- [ ] Add fallback schema at `bash2yaml/schemas/<platform>_schema.json`
+- [ ] Add schema at `bash2yaml/schemas/<platform>_schema.json` and register it in `bash2yaml/utils/schemas.py`
 - [ ] Register target in `bash2yaml/targets/__init__.py`
 - [ ] Verify compile works (script inlining, variable merging)
 - [ ] Verify decompile works (script extraction)

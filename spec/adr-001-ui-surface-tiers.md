@@ -1,6 +1,6 @@
 # ADR-001: UI surface support tiers
 
-> **Status:** Accepted (2026-06-10)
+> **Status:** Accepted (2026-06-10). Amended 2027-01-01: the TUI was removed in 2.0. The GUI stays.
 > **Context:** Roadmap Phase 3, item 4 ("surface triage")
 
 ## Context

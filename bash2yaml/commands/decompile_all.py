@@ -33,7 +33,7 @@ from bash2yaml.utils.gitlab_components import INTERPOLATION_REGEX, split_compone
 from bash2yaml.utils.mock_ci_vars import generate_mock_ci_variables_script
 from bash2yaml.utils.pathlib_polyfills import is_relative_to
 from bash2yaml.utils.utils import short_path
-from bash2yaml.utils.validate_pipeline import GitLabCIValidator
+from bash2yaml.utils.validate_pipeline import GitLabCIValidator, schema_validation_available
 from bash2yaml.utils.yaml_factory import get_yaml
 
 logger = logging.getLogger(__name__)
@@ -69,6 +69,32 @@ def create_script_filename(job_name: str, script_key: str) -> str:
     sanitized_job_name = re.sub(r"[^\w.-]", "-", job_name.lower())
     sanitized_job_name = re.sub(r"-+", "-", sanitized_job_name).strip("-")
     return f"{sanitized_job_name}.sh" if script_key == "script" else f"{sanitized_job_name}_{script_key}.sh"
+
+
+class NameAllocator:
+    """Hands out file names so that no two scripts from one run share a file.
+
+    Job names such as ``Build`` and ``build``, or ``a:b`` and ``a-b``, reduce to the same
+    file name. The first owner keeps the plain name; later ones get ``-2``, ``-3`` and so on,
+    in document order, so repeated runs give the same names.
+    """
+
+    def __init__(self) -> None:
+        self._taken: set[str] = set()
+        self.makefile_jobs: dict[Path, dict[str, dict[str, str]]] = {}
+
+    def allocate(self, directory: Path, filename: str) -> str:
+        """Reserve *filename* in *directory*, adding a number if it is taken."""
+        stem, suffix = Path(filename).stem, Path(filename).suffix
+        candidate, count = filename, 1
+        # Compare without case: Windows and macOS treat Build.sh and build.sh as one file.
+        while (key := str(directory.resolve() / candidate).casefold()) in self._taken:
+            count += 1
+            candidate = f"{stem}-{count}{suffix}"
+        self._taken.add(key)
+        if count > 1:
+            logger.warning("'%s' is already used by another script; writing '%s' instead.", filename, candidate)
+        return candidate
 
 
 def bashify_script_items(script_content: list[str | Any] | str, yaml: YAML) -> list[str]:
@@ -144,10 +170,18 @@ def generate_makefile(jobs_info: dict[str, dict[str, str]], output_dir: Path, dr
         ]
     )
 
+    used_targets: set[str] = set()
+
     # Generate rules for each job
     for job_name, scripts in jobs_info.items():
         sanitized_name = re.sub(r"[^\w.-]", "-", job_name.lower())
         sanitized_name = re.sub(r"-+", "-", sanitized_name).strip("-")
+
+        base_name, count = sanitized_name, 1
+        while sanitized_name in used_targets:
+            count += 1
+            sanitized_name = f"{base_name}-{count}"
+        used_targets.add(sanitized_name)
 
         # Determine dependencies and targets
         dependencies: list[str] = []
@@ -227,7 +261,7 @@ def generate_makefile(jobs_info: dict[str, dict[str, str]], output_dir: Path, dr
         makefile_lines.extend(
             [
                 ".PHONY: all",
-                f"all: {' '.join(sorted(job_names))}",
+                f"all: {' '.join(sorted(used_targets))}",
                 "",
             ]
         )
@@ -250,6 +284,7 @@ def decompile_variables_block(
     scripts_output_path: Path,
     *,
     dry_run: bool = False,
+    names: NameAllocator | None = None,
 ) -> str | None:
     """Extract variables dict into a ``.sh`` file of ``export`` statements.
 
@@ -266,7 +301,7 @@ def decompile_variables_block(
     if not variable_lines:
         return None
 
-    script_filename = f"{base_name}_variables.sh"
+    script_filename = (names or NameAllocator()).allocate(scripts_output_path, f"{base_name}_variables.sh")
     script_filepath = scripts_output_path / script_filename
     full_script_content = "\n".join(variable_lines) + "\n"
 
@@ -291,12 +326,17 @@ def decompile_script_block(
     global_vars_filename: str | None = None,
     job_vars_filename: str | None = None,
     minimum_lines: int = 1,
+    names: NameAllocator | None = None,
 ) -> tuple[str | None, str | None]:
-    """Extract a script block into a ``.sh`` file and return (script_path, bash_command).
+    """Extract a script block into a ``.sh`` file and return (script_path, script_reference).
 
-    The generated bash command will reference the script *relative to the YAML file*.
+    The reference is a path *relative to the YAML file*. Callers must ``source`` it: the
+    extracted lines ran in the job's own shell, where exports and ``cd`` carry over.
     """
     if not script_content:
+        return None, None
+    if getattr(getattr(script_content, "tag", None), "value", None):
+        # `script: !reference [.job, script]` holds no commands to extract.
         return None, None
 
     yaml = get_yaml()
@@ -317,12 +357,13 @@ def decompile_script_block(
         )
         return None, None
 
-    script_filename = create_script_filename(job_name, script_key)
+    script_filename = (names or NameAllocator()).allocate(
+        scripts_output_path, create_script_filename(job_name, script_key)
+    )
     script_filepath = scripts_output_path / script_filename
 
     # Build header with conditional sourcing for local execution
-    script_filename_path = Path(create_script_filename(job_name, script_key))
-    file_ext = script_filename_path.suffix.lstrip(".")
+    file_ext = Path(script_filename).suffix.lstrip(".")
 
     custom_shebangs = config.custom_shebangs or {"sh": "#!/bin/bash"}
     shebang = custom_shebangs.get(file_ext, SHEBANG)  # SHEBANG is the '#!/bin/bash' default
@@ -381,11 +422,13 @@ def process_decompile_job(
     global_vars_filename: str | None = None,
     minimum_lines: int = 1,
     target: BaseTarget | None = None,
+    names: NameAllocator | None = None,
 ) -> tuple[int, dict[str, str]]:
     """Process a single job definition to decompile its script and variables blocks.
 
     Returns (decompiled_count, scripts_info) where scripts_info maps script_key to filename.
     """
+    names = names or NameAllocator()
     decompiled_count = 0
     scripts_info: dict[str, str] = {}
 
@@ -396,7 +439,7 @@ def process_decompile_job(
         sanitized_job_name = re.sub(r"[^\w.-]", "-", job_name.lower())
         sanitized_job_name = re.sub(r"-+", "-", sanitized_job_name).strip("-")
         job_vars_filename = decompile_variables_block(
-            job_data[vars_key], sanitized_job_name, scripts_output_path, dry_run=dry_run
+            job_data[vars_key], sanitized_job_name, scripts_output_path, dry_run=dry_run, names=names
         )
         if job_vars_filename:
             decompiled_count += 1
@@ -431,11 +474,12 @@ def process_decompile_job(
                         global_vars_filename=global_vars_filename,
                         job_vars_filename=job_vars_filename,
                         minimum_lines=minimum_lines,
+                        names=names,
                     )
                     if command:
-                        step[key] = FoldedScalarString(command.replace("\\", "/"))
+                        step[key] = FoldedScalarString(f". {command}")
                         decompiled_count += 1
-                        scripts_info[f"{step_name}/{key}"] = command.lstrip("./")
+                        scripts_info[f"{step_name}/{key}"] = command.removeprefix("./")
     else:
         # Direct job-level script keys (GitLab-style)
         for key in script_keys:
@@ -450,12 +494,13 @@ def process_decompile_job(
                     global_vars_filename=global_vars_filename,
                     job_vars_filename=job_vars_filename,
                     minimum_lines=minimum_lines,
+                    names=names,
                 )
                 if command:
-                    job_data[key] = FoldedScalarString(command.replace("\\", "/"))
+                    job_data[key] = FoldedScalarString(f". {command}")
                     decompiled_count += 1
                     # Store just the filename for Makefile generation
-                    scripts_info[key] = command.lstrip("./")
+                    scripts_info[key] = command.removeprefix("./")
 
     return decompiled_count, scripts_info
 
@@ -464,8 +509,8 @@ def process_decompile_job(
 
 
 def iterate_yaml_files(root: Path) -> Iterable[Path]:
-    yield from root.rglob("*.yml")
-    yield from root.rglob("*.yaml")
+    # Sorted, so that numbered file names do not depend on directory order.
+    yield from sorted([*root.rglob("*.yml"), *root.rglob("*.yaml")])
 
 
 def run_decompile_gitlab_file(
@@ -476,6 +521,7 @@ def run_decompile_gitlab_file(
     minimum_lines: int = 1,
     target: BaseTarget | None = None,
     rewrite_yaml: bool = True,
+    names: NameAllocator | None = None,
 ) -> tuple[int, int, Path]:
     """Decompile a *single* CI YAML file into scripts + modified YAML in *output_dir*.
 
@@ -483,8 +529,11 @@ def run_decompile_gitlab_file(
     extracted but no modified YAML is written — the input YAML's content is
     only read, never replicated or rewritten.
 
+    Pass one *names* to several calls that may write to the same directory.
+
     Returns (jobs_processed, total_files_created, output_yaml_path).
     """
+    names = names or NameAllocator()
     if not input_yaml_path.is_file():
         raise FileNotFoundError(f"Input YAML file not found: {input_yaml_path}")
 
@@ -511,14 +560,17 @@ def run_decompile_gitlab_file(
 
     jobs_processed = 0
     total_files_created = 0
-    jobs_info: dict[str, dict[str, str]] = {}
+    # Shared between YAML files in one directory, which also share a Makefile.
+    jobs_info = names.makefile_jobs.setdefault(output_dir, {})
 
     # Top-level variables -> global_variables.sh next to YAML
     vars_key = target.variables_key_name() if target is not None else "variables"
     global_vars_filename: str | None = None
     if isinstance(data.get(vars_key), dict):
         logger.info("Processing global variables block (key=%s).", vars_key)
-        global_vars_filename = decompile_variables_block(data[vars_key], "global", scripts_dir, dry_run=dry_run)
+        global_vars_filename = decompile_variables_block(
+            data[vars_key], "global", scripts_dir, dry_run=dry_run, names=names
+        )
         if global_vars_filename:
             total_files_created += 1
 
@@ -541,10 +593,12 @@ def run_decompile_gitlab_file(
             global_vars_filename=global_vars_filename,
             minimum_lines=minimum_lines,
             target=target,
+            names=names,
         )
         total_files_created += decompiled_count
         if scripts_info:
-            jobs_info[key] = scripts_info
+            label = key if key not in jobs_info else f"{input_yaml_path.stem}-{key}"
+            jobs_info[label] = scripts_info
 
     if total_files_created > 0:
         logger.info("Decompileded %s file(s) from %s job(s).", total_files_created, jobs_processed)
@@ -554,7 +608,11 @@ def run_decompile_gitlab_file(
             body_buf = io.StringIO()
             yaml.dump(data, body_buf)
             out_text = component.reassemble(body_buf.getvalue()) if component is not None else body_buf.getvalue()
-            if target is not None:
+            ok: bool = True
+            problems: list[str] = []
+            if not schema_validation_available():
+                logger.info("Output not checked against a schema. For that, pip install 'bash2yaml[validate]'.")
+            elif target is not None:
                 ok, problems = target.validate(out_text)
             else:
                 validator = GitLabCIValidator()
@@ -653,11 +711,17 @@ def run_decompile_gitlab_tree(
     total_jobs = 0
     total_created = 0
 
+    names = NameAllocator()
     for in_file in iterate_yaml_files(input_root):
         rel_dir = in_file.parent.relative_to(input_root)
         out_subdir = (output_dir / rel_dir).resolve()
         jobs, created, _ = run_decompile_gitlab_file(
-            input_yaml_path=in_file, output_dir=out_subdir, dry_run=dry_run, minimum_lines=minimum_lines, target=target
+            input_yaml_path=in_file,
+            output_dir=out_subdir,
+            dry_run=dry_run,
+            minimum_lines=minimum_lines,
+            target=target,
+            names=names,
         )
         yaml_files_processed += 1
         total_jobs += jobs
